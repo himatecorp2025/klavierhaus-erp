@@ -12,7 +12,7 @@ const {defaultWebsiteDesignSettings,PAGE_ROUTE_SETTINGS_KEY,WEBSITE_DESIGN_SETTI
 
 const SNAPSHOT_VERSION=1;
 const TABLE_GROUPS=Object.freeze({
-  pages:["website_content_pages","website_content_versions","landing_sections","seo_keywords","seo_page_keywords","seo_keyword_metrics","seo_keyword_state"],
+  pages:["website_content_pages","website_content_versions","landing_sections","seo_keywords","seo_page_keywords","seo_keyword_metrics","seo_keyword_state","seo_page_metadata","seo_page_canonical","seo_page_history","seo_redirects"],
   collections:["website_artists","website_services","website_showroom_pianos","website_piano_brands","website_reviews"],
 });
 const PAGE_SETTING_KEYS=Object.freeze([PAGE_ROUTE_SETTINGS_KEY,"website_seo_settings",NAV_KEY,CONTACT_KEY]);
@@ -67,6 +67,10 @@ function buildSnapshot(db,{reason="",scope="all"}={}){
       seo_page_keywords:tableRows(db,"seo_page_keywords"),
       seo_keyword_metrics:tableRows(db,"seo_keyword_metrics"),
       seo_keyword_state:tableRows(db,"seo_keyword_state"),
+      seo_page_metadata:tableRows(db,"seo_page_metadata"),
+      seo_page_canonical:tableRows(db,"seo_page_canonical"),
+      seo_page_history:tableRows(db,"seo_page_history"),
+      seo_redirects:tableRows(db,"seo_redirects"),
       website_artists:tableRows(db,"website_artists"),
       website_services:tableRows(db,"website_services"),
       website_showroom_pianos:tableRows(db,"website_showroom_pianos"),
@@ -154,6 +158,7 @@ function restoreSnapshot(db,snapshot){
       for(const table of ["seo_keyword_metrics","seo_page_keywords","seo_keywords","seo_keyword_state"])if(tableExists(db,table))db.prepare("DELETE FROM "+table).run();
       for(const table of ["seo_keywords","seo_page_keywords","seo_keyword_metrics","seo_keyword_state"])insertRows(db,table,tables[table]||[]);
     }else if(tableExists(db,"seo_keyword_state"))db.prepare("DELETE FROM seo_keyword_state").run();
+    for(const table of ["seo_page_metadata","seo_page_canonical","seo_page_history","seo_redirects"])if(Array.isArray(tables[table])&&tableExists(db,table)){db.prepare("DELETE FROM "+table).run();insertRows(db,table,tables[table]);}
     replaceSettings(db,ALL_SETTING_KEYS,settings);
     restoreLinks(db,links);
     db.prepare(`INSERT INTO app_settings(setting_key,setting_value,updated_by,updated_at) VALUES('branding_version',?,'RESTORE',CURRENT_TIMESTAMP)

@@ -5,6 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { inspectImageFile } = require("./upload-middleware");
 const { registerSeoCenter } = require("./seo-center");
+const {dynamicKey,pageEntries,allocateSlug,rememberEntityRoutes}=require("./seo-page-registry");
 
 const { SAMPLE_VERSION_KEY } = require("./sample-content");
 const { createIntegrationCipher, saveIntegrationProvider, getIntegrationProvider, testIntegrationProvider } = require("./system-integrations");
@@ -52,7 +53,7 @@ function normalizeKeywordList(value, maxItems = 40) {
 function normalizeSeoSettings(value, includeDefaults = true) {
   const source = value && typeof value === "object" ? value : {};
   const base = includeDefaults ? DEFAULT_SEO_SETTINGS : { enabled: true, global_keywords_en: [], global_keywords_hu: [], page_keywords_en: {}, page_keywords_hu: {} };
-  const normalizePages = (input, fallback) => Object.fromEntries(SEO_PAGE_KEYS.map((key) => [key, normalizeKeywordList(input?.[key] ?? fallback?.[key] ?? [])]));
+  const normalizePages = (input, fallback) => Object.fromEntries([...new Set([...SEO_PAGE_KEYS,...Object.keys(input||{}).filter(dynamicKey),...Object.keys(fallback||{}).filter(dynamicKey)])].map((key) => [key, normalizeKeywordList(input?.[key] ?? fallback?.[key] ?? [])]));
   return {
     enabled: source.enabled !== false,
     global_keywords_en: normalizeKeywordList(source.global_keywords_en ?? base.global_keywords_en),
@@ -84,11 +85,7 @@ function absoluteAsset(value, erpBaseUrl) {
 
 function slugify(value){return clean(value,300).normalize("NFKD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-+|-+$/g,"")||"item";}
 function uniqueSlug(db, table, column, value, excludeId = "") {
-  const base = slugify(value);
-  let result = base;
-  let sequence = 2;
-  while (db.prepare(`SELECT 1 FROM ${table} WHERE ${column}=? AND id<>?`).get(result, excludeId)) result = `${base}-${sequence++}`;
-  return result;
+  return allocateSlug(db,table,column,slugify(value),excludeId);
 }
 
 function localizedArtist(row, language, baseUrl) {
@@ -203,8 +200,11 @@ function registerWebsitePlatformRoutes(options) {
     if (!clean(body.name) || !clean(body.portrait_url)) return res.status(400).json({ error: "ARTIST_NAME_AND_IMAGE_REQUIRED" });
     const slugEn = before.name === body.name ? before.slug_en : uniqueSlug(db, "website_artists", "slug_en", body.name, before.id);
     const slugHu = before.name === body.name ? before.slug_hu : uniqueSlug(db, "website_artists", "slug_hu", body.name, before.id);
+    db.transaction(()=>{
     db.prepare(`UPDATE website_artists SET slug_en=?,slug_hu=?,name=?,role_en=?,role_hu=?,biography_en=?,biography_hu=?,portrait_url=?,portrait_alt_en=?,portrait_alt_hu=?,gallery_json=?,featured=?,published=?,sort_order=?,updated_by_user_id=?,updated_at=CURRENT_TIMESTAMP WHERE id=?`)
       .run(slugEn, slugHu, clean(body.name, 200), clean(body.role_en, 500), clean(body.role_hu, 500), clean(body.biography_en), clean(body.biography_hu), clean(body.portrait_url, 1000), clean(body.portrait_alt_en, 500), clean(body.portrait_alt_hu, 500), JSON.stringify(normalizeGallery(body.gallery ?? body.gallery_json)), flag(body.featured), flag(body.published, true), Number(body.sort_order || 0), req.user.id, before.id);
+    rememberEntityRoutes(db,"website_artists",before,{slug_en:slugEn,slug_hu:slugHu});
+    })();
     const after = db.prepare("SELECT * FROM website_artists WHERE id=?").get(before.id);
     audit(req, "UPDATE", "website_artists", before.id, before, after, 1, "Public artist updated");
     res.json(after);
@@ -213,7 +213,7 @@ function registerWebsitePlatformRoutes(options) {
   app.delete("/api/website-artists/:id", auth, admin, (req, res) => {
     const before = db.prepare("SELECT * FROM website_artists WHERE id=?").get(req.params.id);
     if (!before) return res.status(404).json({ error: "WEBSITE_ARTIST_NOT_FOUND" });
-    db.prepare("DELETE FROM website_artists WHERE id=?").run(before.id);
+    db.transaction(()=>{rememberEntityRoutes(db,"website_artists",before,{slug_en:"",slug_hu:""});db.prepare("DELETE FROM website_artists WHERE id=?").run(before.id);})();
     audit(req, "DELETE", "website_artists", before.id, before, null, 1, "Public artist deleted");
     res.json({ ok: true });
   });
@@ -354,7 +354,10 @@ function registerWebsitePlatformRoutes(options) {
   app.get("/api/public/website-seo", (_req, res) => {
     const row = db.prepare("SELECT setting_value,updated_at FROM app_settings WHERE setting_key='website_seo_settings'").get();
     res.setHeader("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
-    res.json({ ...normalizeSeoSettings(parseJson(row?.setting_value, {})), updated_at: row?.updated_at || null });
+    const value=normalizeSeoSettings(parseJson(row?.setting_value, {}));
+    const published=new Set(pageEntries(db).map(page=>page.keyword_key));
+    for(const lang of ["en","hu"])value["page_keywords_"+lang]=Object.fromEntries(Object.entries(value["page_keywords_"+lang]).filter(([key])=>published.has(key)));
+    res.json({ ...value, updated_at: row?.updated_at || null });
   });
 
   app.get("/api/marketing/overview", auth, admin, (_req, res) => {
@@ -372,7 +375,12 @@ function registerWebsitePlatformRoutes(options) {
 
   app.put("/api/marketing/seo", auth, admin, (req, res) => {
     const beforeRow = db.prepare("SELECT setting_value FROM app_settings WHERE setting_key='website_seo_settings'").get();
+    const prior=normalizeSeoSettings(parseJson(beforeRow?.setting_value,{}));
     const next = normalizeSeoSettings(req.body || {}, false);
+    const known=new Set(pageEntries(db,{includeHidden:true}).map(page=>page.keyword_key));
+    for(const lang of ["en","hu"]){const name="page_keywords_"+lang;for(const [key,value] of Object.entries(prior[name]))if(dynamicKey(key)&&!Object.hasOwn(next[name],key))next[name][key]=value;
+      if(Object.keys(next[name]).some(key=>dynamicKey(key)&&!known.has(key)&&!Object.hasOwn(prior[name],key)))return res.status(400).json({error:"SEO_INVALID_ASSIGNMENTS"});
+    }
     db.transaction(()=>{
       db.prepare(`INSERT INTO app_settings(setting_key,setting_value,updated_by,updated_at)
         VALUES(?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value,

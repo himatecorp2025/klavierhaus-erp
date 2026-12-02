@@ -2,6 +2,7 @@
 
 const crypto = require("node:crypto");
 const { routeDefinitions } = require("../website/server/site-content");
+const {dynamicKey,pageEntries}=require("./seo-page-registry");
 const KEY = "website_seo_settings";
 const GLOBAL = "@global";
 const LANG = ["en","hu"];
@@ -35,9 +36,9 @@ function validate(body){
   if(raw!==undefined&&raw!==null&&typeof raw!=="string"&&typeof raw!=="number")fail("SEO_INVALID_KEYWORD_FIELD");
   const relevance=raw===""||raw===null||raw===undefined?null:Number(raw);
   if(relevance!==null&&(!Number.isInteger(relevance)||relevance<0||relevance>100))fail("SEO_INVALID_KEYWORD_FIELD");
-  if(!Array.isArray(body.assignments)||body.assignments.length>SCOPES.length)fail("SEO_INVALID_ASSIGNMENTS");
+  if(!Array.isArray(body.assignments)||body.assignments.length>500)fail("SEO_INVALID_ASSIGNMENTS");
   const assignments=[...new Set(body.assignments.map(pageIn))];
-  if(assignments.some(page=>!SCOPES.includes(page)))fail("SEO_INVALID_ASSIGNMENTS");
+  if(assignments.some(page=>!SCOPES.includes(page)&&!dynamicKey(page)))fail("SEO_INVALID_ASSIGNMENTS");
   return {phrase,phrase_key:keyOf(phrase),language,country,region,region_key:keyOf(region),category:string(body.category,100),
     intent:enumeration(body.intent,INTENTS,"UNKNOWN"),priority:enumeration(body.priority,PRIORITIES,"NORMAL"),
     business_relevance:relevance,status:enumeration(body.status,STATUSES,"ACTIVE"),assignments};
@@ -102,6 +103,9 @@ function parseCsv(content){
 function createKeywordStore(db,normalizeSeoSettings){
   const setting=()=>db.prepare("SELECT setting_value,updated_at,updated_by FROM app_settings WHERE setting_key=?").get(KEY);
   const state=()=>db.prepare("SELECT * FROM seo_keyword_state WHERE id=1").get();
+  const knownScopes=()=>[...new Set([...SCOPES,...pageEntries(db,{includeHidden:true}).map(page=>page.keyword_key)])];
+  const allScopes=cfg=>[...new Set([...knownScopes(),...Object.keys(cfg.page_keywords_en||{}),...Object.keys(cfg.page_keywords_hu||{}),...db.prepare("SELECT DISTINCT page_key FROM seo_page_keywords").all().map(row=>row.page_key)])];
+  function validateTargets(record,previous=[]){const allowed=new Set([...knownScopes(),...previous.map(pageIn)]);if(record.assignments.some(page=>!allowed.has(page)))fail("SEO_INVALID_ASSIGNMENTS");return record;}
   const touch=projectionHash=>db.prepare("INSERT INTO seo_keyword_state(id,projection_hash,revision) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET projection_hash=excluded.projection_hash,revision=excluded.revision").run(projectionHash,id());
   const rawById=keywordId=>db.prepare("SELECT * FROM seo_keywords WHERE id=?").get(keywordId);
   const identity=record=>db.prepare("SELECT * FROM seo_keywords WHERE phrase_key=? AND language=? AND country=? AND region_key=?").get(record.phrase_key,record.language,record.country,record.region_key);
@@ -119,7 +123,7 @@ function createKeywordStore(db,normalizeSeoSettings){
     const row=setting(),digest=hash(row);
     if(state()?.projection_hash===digest)return false;
     const cfg=normalizeSeoSettings(parse(row?.setting_value),!row);
-    for(const lang of LANG)for(const page of SCOPES){
+    for(const lang of LANG)for(const page of allScopes(cfg)){
       const phrases=page===GLOBAL?cfg["global_keywords_"+lang]:(cfg["page_keywords_"+lang][page]||[]);
       const wanted=new Map(phrases.map((phrase,index)=>[keyOf(phrase),{phrase,index}]));
       const assigned=db.prepare("SELECT k.id,k.phrase_key,k.status FROM seo_page_keywords a JOIN seo_keywords k ON k.id=a.keyword_id WHERE a.page_key=? AND k.language=?").all(page,lang);
@@ -149,7 +153,7 @@ function createKeywordStore(db,normalizeSeoSettings){
   const sync=db.transaction(reconcile);
   function projection(actor){
     const row=setting(),cfg=normalizeSeoSettings(parse(row?.setting_value),!row);
-    for(const lang of LANG)for(const page of SCOPES){
+    for(const lang of LANG)for(const page of allScopes(cfg)){
       const list=db.prepare("SELECT k.phrase,k.phrase_key FROM seo_page_keywords a JOIN seo_keywords k ON k.id=a.keyword_id WHERE a.page_key=? AND k.language=? AND k.status='ACTIVE' ORDER BY a.sort_order,CASE k.priority WHEN 'CRITICAL' THEN 0 WHEN 'HIGH' THEN 1 WHEN 'NORMAL' THEN 2 ELSE 3 END,k.id").all(page,lang);
       const seen=new Set(),phrases=[];
       for(const item of list){if(!seen.has(item.phrase_key)){seen.add(item.phrase_key);phrases.push(item.phrase);}}
@@ -188,7 +192,7 @@ function createKeywordStore(db,normalizeSeoSettings){
     if(query.priority)add("k.priority=?",enumeration(query.priority,PRIORITIES));
     if(query.intent)add("k.intent=?",enumeration(query.intent,INTENTS));
     if(query.status!=="ALL")add("k.status=?",enumeration(query.status,STATUSES,"ACTIVE"));
-    if(query.page){const page=pageIn(query.page);if(!SCOPES.includes(page))fail("SEO_INVALID_ASSIGNMENTS");add("EXISTS(SELECT 1 FROM seo_page_keywords a WHERE a.keyword_id=k.id AND a.page_key=?)",page);}
+    if(query.page){const page=pageIn(query.page);if(!SCOPES.includes(page)&&!dynamicKey(page))fail("SEO_INVALID_ASSIGNMENTS");add("EXISTS(SELECT 1 FROM seo_page_keywords a WHERE a.keyword_id=k.id AND a.page_key=?)",page);}
     return {where:clauses.length?" WHERE "+clauses.join(" AND "):"",params};
   }
   function list(query={},all=false){
@@ -207,12 +211,13 @@ function createKeywordStore(db,normalizeSeoSettings){
       rows.sort((a,b)=>rank[b.computed_priority.status]-rank[a.computed_priority.status]||(b.computed_priority.score??-1)-(a.computed_priority.score??-1)||b.computed_priority.coverage-a.computed_priority.coverage||a.phrase.localeCompare(b.phrase)||a.id.localeCompare(b.id));
       rows=rows.slice(offset,offset+limit);
     }else rows=db.prepare("SELECT k.* FROM seo_keywords k"+where+" ORDER BY "+order+" LIMIT ? OFFSET ?").all(...params,limit,offset).map(serialize);
-    return {items:rows,total,limit,offset,revision:state().revision,pages:SCOPES.map(pageOut)};
+    return {items:rows,total,limit,offset,revision:state().revision,pages:knownScopes().map(pageOut),page_labels:Object.fromEntries(pageEntries(db,{includeHidden:true}).map(page=>[page.key,{en:page.label_en,hu:page.label_hu}]))};
   }
   function requireRevision(revision){if(revision!==state().revision)fail("SEO_CATALOG_REVISION_CONFLICT",409);}
   function modify(keywordId,record,revision){
     const old=rawById(keywordId);
     if(!old)fail("SEO_KEYWORD_NOT_FOUND",404);
+    validateTargets(record,readAssignments(keywordId));
     if(old.revision!==revision)fail("SEO_KEYWORD_REVISION_CONFLICT",409);
     const duplicate=identity(record);if(duplicate&&duplicate.id!==keywordId)fail("SEO_KEYWORD_DUPLICATE",409);
     // Historical observations must never be attached to a different phrase/locale.
@@ -227,7 +232,7 @@ function createKeywordStore(db,normalizeSeoSettings){
     reconcile();
     let result,before=null;
     if(action==="create"){
-      const record=validate(body);if(identity(record))fail("SEO_KEYWORD_DUPLICATE",409);
+      const record=validateTargets(validate(body));if(identity(record))fail("SEO_KEYWORD_DUPLICATE",409);
       result=insert(record,"MANUAL");
     }else if(action==="update"||action==="archive"){
       const old=rawById(keywordId);if(!old)fail("SEO_KEYWORD_NOT_FOUND",404);
@@ -246,7 +251,7 @@ function createKeywordStore(db,normalizeSeoSettings){
         const row=serialize(old);before.push(row);
         const assignments=new Set(row.assignments);
         for(const [field,method] of [["add_assignment","add"],["remove_assignment","delete"]])if(changes[field]!==undefined){
-          const page=pageOut(pageIn(changes[field]));if(!SCOPES.includes(pageIn(page)))fail("SEO_INVALID_ASSIGNMENTS");assignments[method](page);
+          const page=pageOut(pageIn(changes[field]));if(!knownScopes().includes(pageIn(page))&&!assignments.has(page))fail("SEO_INVALID_ASSIGNMENTS");assignments[method](page);
         }
         return modify(keywordId,validate({...row,...changes,assignments:[...assignments]}),row.revision);
       });
@@ -256,7 +261,7 @@ function createKeywordStore(db,normalizeSeoSettings){
   });
   const importRows=db.transaction((body,actor)=>{
     reconcile();
-    const rows=parseCsv(body.csv),seen=new Set(),accepted=[];
+    const rows=parseCsv(body.csv).map(row=>validateTargets(row)),seen=new Set(),accepted=[];
     let duplicates=0;
     for(const row of rows){
       const key=JSON.stringify([row.phrase_key,row.language,row.country,row.region_key]);

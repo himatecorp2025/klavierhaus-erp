@@ -30,20 +30,23 @@ function seoCanAccess() {
 }
 function seoResetSession() {
   seoCenterState.render++;
+  seoPageReset();
   Object.assign(seoCenterState,{section:"overview",page:"home",owner:null,token:null,draft:null,saving:false});
 }
-function seoDirty() {
+function seoKeywordDraftDirty() {
   const d=seoCenterState.draft;
   return Boolean(d && JSON.stringify(d.initial)!==JSON.stringify(d.values));
 }
+function seoDirty(){return seoKeywordDraftDirty()||seoPageDirty();}
 function seoConfirmDiscard() {
   if(seoCenterState.saving) { toast(tr("Wait for the SEO save to complete.","Várd meg a SEO-mentés végét."),"error");return false; }
   if(seoDirty()&&!window.confirm(tr("Discard unsaved SEO changes?","Elveted a nem mentett SEO-módosításokat?")))return false;
   seoCenterState.draft=null;
+  seoPageClearDraft();
   return true;
 }
 function seoText(en,hu) { return esc(tr(en,hu)); }
-function seoLabel(key) { const pair=seoPageLabels[key]||[key,key];return seoText(...pair); }
+function seoLabel(key) { const pair=seoPageLabels[key]||seoPageEditorState.labels[key]||[key,key];return seoText(...pair); }
 function seoDate(value) {
   if(!value)return seoText("Not saved / measured","Nincs mentés / mérés");
   const parsed=new Date(String(value).replace(" ","T")+(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(value)?"Z":""));
@@ -103,15 +106,17 @@ function seoErrorText(error) {
 }
 function seoEditorMarkup(settings,scope) {
   const pageMode=scope==="page",page=settings.pages.find(p=>p.key===seoCenterState.page)||settings.pages[0];
+  seoPageRememberLabels(settings.pages);
+  if(pageMode)seoCenterState.page=page.key;
   const draftKey=scope+":"+(pageMode?page.key:"global");
   let draft=seoCenterState.draft;
   if(!draft||draft.key!==draftKey){
-    const values={en:(pageMode?settings.page_keywords_en[page.keyword_key]:settings.global_keywords_en).join("\n"),hu:(pageMode?settings.page_keywords_hu[page.keyword_key]:settings.global_keywords_hu).join("\n"),enabled:settings.enabled};
+    const values={en:(pageMode?(settings.page_keywords_en[page.keyword_key]||[]):settings.global_keywords_en).join("\n"),hu:(pageMode?(settings.page_keywords_hu[page.keyword_key]||[]):settings.global_keywords_hu).join("\n"),enabled:settings.enabled};
     draft={key:draftKey,revision:settings.revision,initial:{...values},values:{...values}};
     seoCenterState.draft=draft;
   }
   const opts=pageMode?'<label class="field"><span>'+seoText("Website page","Weboldal")+'</span><select id="seoPageSelect">'+settings.pages.map(p=>'<option value="'+esc(p.key)+'"'+(p.key===page.key?' selected':'')+'>'+seoLabel(p.key)+'</option>').join("")+'</select></label><p class="seo-help">'+esc(page.routes.en)+' · '+esc(page.routes.hu)+'</p>':'';
-  return '<section class="seo-section"><h2>'+(pageMode?seoText("Page-specific keywords","Oldalspecifikus kulcsszavak"):seoText("Global keywords","Globális kulcsszavak"))+'</h2><p class="seo-help">'+seoText("One phrase per line. These targets enrich structured data; they do not enable indexing or guarantee rankings.","Soronként egy kifejezés. A célok strukturált adatokat egészítenek ki; nem kapcsolják be az indexelést és nem garantálnak helyezést.")+'</p>'+opts+
+  return '<section class="seo-section"><h2>'+(pageMode?seoText("Page-specific keywords","Oldalspecifikus kulcsszavak"):seoText("Global keywords","Globális kulcsszavak"))+'</h2><p class="seo-help">'+seoText("One phrase per line. For page targets, the first is primary and the remaining phrases are secondary. These targets enrich structured data; they do not enable indexing or guarantee rankings.","Soronként egy kifejezés. Az oldalcéloknál az első elsődleges, a továbbiak másodlagos kulcsszavak. A célok strukturált adatokat egészítenek ki; nem kapcsolják be az indexelést és nem garantálnak helyezést.")+'</p>'+opts+
   '<form id="seoSettingsForm"><div class="seo-editor-grid"><label class="field"><span>'+seoText("English keywords","Angol kulcsszavak")+'</span><textarea name="en" rows="8" spellcheck="false">'+esc(draft.values.en)+'</textarea><small data-seo-count="en"></small></label><label class="field"><span>'+seoText("Hungarian keywords","Magyar kulcsszavak")+'</span><textarea name="hu" rows="8" spellcheck="false">'+esc(draft.values.hu)+'</textarea><small data-seo-count="hu"></small></label></div>'+
   (!pageMode?'<label class="seo-checkbox"><input type="checkbox" name="enabled"'+(draft.values.enabled?' checked':'')+'><span>'+seoText("Publish keyword targets in website structured data","Kulcsszócélok publikálása a weboldal strukturált adataiban")+'</span></label>':'')+
   '<p class="seo-help">'+seoText("Last saved (New York time): ","Utolsó mentés (New York-i idő): ")+seoDate(settings.updated_at)+'</p><div class="seo-actions"><button type="button" class="secondary-button" id="seoReload">'+seoText("Reload","Újratöltés")+'</button>'+(pageMode?'<button type="button" class="secondary-button" id="seoOpenCms">'+seoText("Open page in CMS","Oldal megnyitása a CMS-ben")+'</button>':'')+'<button type="submit" class="primary-button" id="seoSave">'+seoText("Save settings","Beállítások mentése")+'</button></div><p id="seoEditorMessage" class="seo-message" role="status" aria-live="polite"></p></form></section>';
@@ -126,7 +131,7 @@ function seoBindEditor(host,settings,scope,valid) {
       try{count.textContent=seoParseList(draft.values[lang]).length+" / 40";count.classList.remove("seo-error");}
       catch(_error){count.textContent=tr("Invalid or too many phrases","Érvénytelen vagy túl sok kifejezés");count.classList.add("seo-error");}
     }
-    $("#seoSave",host).disabled=!seoDirty()||seoCenterState.saving;
+    $("#seoSave",host).disabled=!seoKeywordDraftDirty()||seoCenterState.saving;
   };
   form.addEventListener("input",sync);sync();
   $("#seoPageSelect",host)?.addEventListener("change",event=>{
@@ -134,9 +139,10 @@ function seoBindEditor(host,settings,scope,valid) {
     seoCenterState.page=event.target.value;void renderSeoCenter();
   });
   $("#seoReload",host)?.addEventListener("click",()=>{if(seoConfirmDiscard())void renderSeoCenter();});
-  $("#seoOpenCms",host)?.addEventListener("click",()=>{if(!seoConfirmDiscard())return;state.cmsPage=seoCenterState.page;void navTo("cms");});
+  $("#seoOpenCms",host)?.addEventListener("click",()=>{if(!seoConfirmDiscard())return;const page=settings.pages.find(p=>p.key===seoCenterState.page);state.cmsPage=page?.cms_key||({piano:"pianos",artist:"artists",service:"services"}[page?.kind])||seoCenterState.page;void navTo("cms");});
   form.addEventListener("submit",async event=>{
-    event.preventDefault();if(seoCenterState.saving||!seoDirty())return;
+    event.preventDefault();if(seoCenterState.saving||!seoKeywordDraftDirty())return;
+    if(seoPageDirty()){toast(tr("Save or reload page metadata first.","Először mentsd vagy töltsd újra az oldalmetaadatokat."),"error");return;}
     const message=$("#seoEditorMessage",host),button=$("#seoSave",host);
     try{
       const payload={scope,revision:draft.revision,en:seoParseList(draft.values.en),hu:seoParseList(draft.values.hu)};
@@ -180,6 +186,7 @@ async function renderSeoCenter() {
       const scope=tab[0]==="pages"?"page":"global";
       host.innerHTML=seoEditorMarkup(data,scope)+(scope==="global"?seoKwCatalogMarkup():"");seoBindEditor(host,data,scope,valid);
       if(scope==="global")seoBindKeywordCatalog(host,valid);
+      else await seoLoadPageMetadata(host,valid);
     }
   }catch(error){
     if(!valid())return;

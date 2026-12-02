@@ -63,3 +63,19 @@
 @media(max-width:600px){.seo-kw-edit-grid{grid-template-columns:1fr}.seo-kw-dialog{padding:12px}.seo-kw-assign{grid-template-columns:1fr 1fr}.seo-kw-head>div{flex:1 1 100%}}
 
 .seo-kw-table-wrap,#seoKwTable,.seo-kw-filters{min-width:0;width:100%;max-width:100%}.seo-kw-filters>*{min-width:0}.seo-kw-table-wrap{overflow-x:auto}.seo-section{grid-template-columns:minmax(0,1fr)}
+
+/* Round 05: native page editor */
+#seoContent>div{min-width:0}
+#seoPageMetadata,#seoPageMetaForm{display:grid;gap:14px;min-width:0;grid-template-columns:minmax(0,1fr)}
+#seoPageMetaForm .field{min-width:0}
+#seoPageMetaForm textarea,#seoPageMetaForm input,#seoPageMetaForm select{max-width:100%;min-width:0;box-sizing:border-box}
+.seo-page-social{display:grid;gap:12px;border:1px solid var(--line);border-radius:12px;padding:14px;min-width:0;margin:0}
+.seo-page-social legend{font-weight:700;color:var(--ink);font-size:14px}
+.seo-page-social p,.seo-page-social small,.seo-page-social li{overflow-wrap:anywhere}
+.seo-snippet{display:grid;gap:7px;padding:16px;border:1px solid var(--line);background:var(--surface-2);border-radius:12px;min-width:0;overflow-wrap:anywhere}
+.seo-snippet small,.seo-snippet span{color:var(--muted);font-size:12px}
+.seo-snippet strong{color:var(--accent);font-size:18px}
+.seo-snippet p{font-size:13px}
+.seo-page-history{min-width:0;overflow-wrap:anywhere}
+.seo-page-history pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:300px;overflow:auto;background:var(--surface-2);padding:10px;font-size:12px}
+@media(max-width:600px){.seo-page-social{padding:10px}.seo-snippet{padding:12px}}

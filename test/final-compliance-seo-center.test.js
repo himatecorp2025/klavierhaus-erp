@@ -84,7 +84,7 @@ test("scoped settings save preserves other pages, deduplicates, validates, detec
   assert.equal((await request("/api/seo/settings",{method:"PATCH",body:{scope:"page",revision:page.data.revision,page_key:"unknown",en:[],hu:[]}})).status,404);
 });
 test("SEO asset delivery and PWA shell include the same versioned module",async()=>{
-  for(const asset of ["/seo-center.js","/seo-center.css"]){
+  for(const asset of ["/seo-center.js","/seo-center.css","/seo-pages.js"]){
     const res=await fetch(origin+asset);assert.equal(res.status,200);assert.match(res.headers.get("cache-control"),/no-cache/);await res.text();
   }
   const html=await(await fetch(origin+"/")).text(),sw=await(await fetch(origin+"/service-worker.js")).text();
@@ -340,4 +340,176 @@ test("actual Chrome keyword catalog edit, filter, bulk archive and responsive ta
     }
     assert.deepEqual(errors,[]);
   });
+});
+
+
+const seoPageFields=(data,changes={})=>{
+  const fields={...structuredClone(data.fields)};
+  for(const key of ["og_title","og_description","og_image","og_image_alt","twitter_title","twitter_description","twitter_image","twitter_image_alt"])fields[key]=data.metadata[key]||"";
+  return {...fields,...changes};
+};
+const getSeoPage=async(key,lang="en")=>{const r=await request("/api/seo/pages/"+encodeURIComponent(key)+"?lang="+lang);assert.equal(r.status,200,JSON.stringify(r.data));return r.data;};
+const putSeoPage=(page,changes={},target=page.canonical_target)=>request("/api/seo/pages/"+encodeURIComponent(page.entry.key),{method:"PUT",body:{language:page.language,revision:page.revision,fields:seoPageFields(page,changes),canonical_target:target}});
+async function withPublicRenderer(fn){
+  const app=require("../website/server/index").createApp({baseUrl:"https://klavierhaus.com",allowIndexing:true,enforceCanonicalHost:false,eventApiBaseUrl:origin});
+  const local=app.listen(0,"127.0.0.1");await new Promise(resolve=>local.once("listening",resolve));
+  const url="http://127.0.0.1:"+local.address().port;
+  const get=async path=>{const r=await fetch(url+path,{redirect:"manual"});return {status:r.status,headers:r.headers,body:await r.text()};};
+  try{await fn(get);}finally{await new Promise(resolve=>local.close(resolve));}
+}
+function jsonLd(html){return [...html.matchAll(/<script\b[^>]*type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/g)].flatMap(match=>{const data=JSON.parse(match[1]);return Array.isArray(data)?data:[data];});}
+
+test("Page SEO edits the native bilingual CMS, validates revisions and canonical targets, and flattens route history",async()=>{
+  for(const auth of [null,worker,manager]){
+    assert.equal((await request("/api/seo/pages",{auth})).status,auth?403:401);
+    assert.equal((await request("/api/seo/pages/our",{auth})).status,auth?403:401);
+  }
+  const old=await getSeoPage("our"),hu=await getSeoPage("our","hu");
+  const saved=await putSeoPage(old,{title:"SEO fixture studio title",description:"SEO fixture studio description",h1:"SEO fixture studio heading",image_alt:"SEO fixture hero alt",og_title:"SEO fixture share title",og_description:"SEO fixture share description",og_image:"https://example.test/share.webp",og_image_alt:"SEO fixture share alt",twitter_title:"SEO fixture twitter title"});
+  assert.equal(saved.status,200,JSON.stringify(saved.data));assert.ok(saved.data.cms_version>old.cms_version);
+  const native=(await request("/api/website-content/our?lang=en")).data;
+  assert.equal(native.content.seo.title,"SEO fixture studio title");assert.equal(native.content.hero.title,"SEO fixture studio heading");
+  assert.equal(native.content.hero.imageAlt,"SEO fixture hero alt");assert.equal((await getSeoPage("our","hu")).fields.title,hu.fields.title);
+  assert.equal((await putSeoPage(old,{title:"Stale title"})).status,409);
+  assert.equal((await putSeoPage(saved.data,{og_image:"javascript:alert(1)"})).status,400);
+  const unchanged=await getSeoPage("our");assert.equal(unchanged.revision,saved.data.revision);
+  const hist=(await request("/api/seo/pages/our/history?lang=en")).data;assert.ok(hist.items.length>=1);assert.ok(hist.cms_versions.some(v=>v.version===saved.data.cms_version));
+  const route=async(en,hu)=>request("/api/website-content/our/routes",{method:"PUT",body:{en,hu}});
+  assert.equal((await route("/studio-first","/hu/studio-elso")).status,200);
+  assert.equal((await route("/studio-current","/hu/studio-aktualis")).status,200);
+  assert.equal((await request("/api/website-content/contact/routes",{method:"PUT",body:{en:"/studio-first",hu:"/hu/kapcsolat"}})).status,400);
+  const routes=(await request("/api/public/website-page-settings",{auth:null})).data;
+  assert.equal(routes.redirects["/studio-first"],"/studio-current");assert.equal(routes.redirects["/our"],"/studio-current");
+  await withPublicRenderer(async get=>{
+    for(const path of ["/our","/studio-first"]){const r=await get(path+"?test=1");assert.equal(r.status,308);assert.equal(r.headers.get("location"),"/studio-current?test=1");}
+    const page=await get("/studio-current");assert.equal(page.status,200);assert.match(page.body,/<title>SEO fixture studio title<\/title>/);assert.match(page.body,/content="SEO fixture share title"/);assert.match(page.body,/content="SEO fixture twitter title"/);assert.match(page.body,/content="https:\/\/example.test\/share.webp"/);assert.match(page.body,/>SEO fixture studio heading<\/h1>/);assert.match(page.body,/alt="SEO fixture hero alt"/);
+    assert.match(page.body,/rel="canonical" href="https:\/\/klavierhaus.com\/studio-current"/);assert.match(page.body,/hreflang="hu-HU" href="https:\/\/klavierhaus.com\/hu\/studio-aktualis"/);
+    assert.equal(jsonLd(page.body).find(x=>x["@type"]==="WebPage").name,"SEO fixture studio title");
+  });
+  const current=await getSeoPage("our");
+  assert.equal((await putSeoPage(current,{},"not-a-real-page")).status,400);
+  const override=await putSeoPage(current,{},"mission");assert.equal(override.status,200,JSON.stringify(override.data));
+  const mission=await getSeoPage("mission");assert.equal((await putSeoPage(mission,{},"our")).status,400);
+  await withPublicRenderer(async get=>{
+    const page=await get("/studio-current"),hu=await get("/hu/studio-aktualis");
+    assert.match(page.body,/rel="canonical" href="https:\/\/klavierhaus.com\/cultural-mission"/);
+    assert.match(hu.body,/rel="canonical" href="https:\/\/klavierhaus.com\/hu\/kulturalis-kuldetes"/);
+    assert.doesNotMatch(page.body,/<link rel="alternate" hreflang=/);assert.doesNotMatch(hu.body,/<link rel="alternate" hreflang=/);
+    const sitemap=await get("/sitemap.xml");assert.equal(sitemap.status,200);assert.doesNotMatch(sitemap.body,/<loc>https:\/\/klavierhaus.com\/studio-current<\/loc>/);assert.match(sitemap.body,/<loc>https:\/\/klavierhaus.com\/cultural-mission<\/loc>/);
+  });
+  assert.equal((await putSeoPage(override.data,{},null)).status,200);
+  assert.equal((await route("/our","/hu/rolunk")).status,200);
+  const restored=(await request("/api/public/website-page-settings",{auth:null})).data;assert.equal(restored.redirects["/studio-first"],"/our");assert.equal(restored.redirects["/studio-current"],"/our");assert.equal(restored.redirects["/our"],undefined);
+});
+
+test("dynamic piano, brand, service and artist SEO uses stable identities, original CMS fields and real rendered metadata",async()=>{
+  const pianoBody={brand:"SEO Fixture Brand",title_en:"SEO fixture piano",title_hu:"SEO teszt zongora",summary_en:"Original piano summary",summary_hu:"Eredeti leiras",image_url:"https://example.test/piano.webp",image_alt_en:"Old piano ALT",image_alt_hu:"Regi ALT",gallery:[{url:"https://example.test/gallery.webp",alt_en:"Old gallery",alt_hu:"Regi galeria"}],published:true};
+  const piano=await request("/api/showroom-pianos",{method:"POST",body:pianoBody});assert.equal(piano.status,201,JSON.stringify(piano.data));
+  const service=await request("/api/website-services",{method:"POST",body:{title_en:"SEO fixture service",title_hu:"SEO teszt szerviz",summary_en:"Native service summary",image_url:"https://example.test/service.webp",visible:true}});assert.equal(service.status,201,JSON.stringify(service.data));
+  const artist=await request("/api/website-artists",{method:"POST",body:{name:"SEO Fixture Artist",biography_en:"Native artist biography",portrait_url:"https://example.test/artist.webp",published:true}});assert.equal(artist.status,201,JSON.stringify(artist.data));
+  const keys=["piano--"+piano.data.id,"service--"+service.data.id,"artist--"+artist.data.id,"piano-brand--seo-fixture-brand"];
+  const list=(await request("/api/seo/pages")).data.items;for(const key of keys)assert.ok(list.some(item=>item.key===key),key);
+  for(const [index,key] of keys.entries()){
+    const page=await getSeoPage(key);
+    const changes={title:"Page SEO title "+index,description:"Page SEO description "+index,og_title:"Page share "+index,twitter_title:"Page tweet "+index,image_alt:"Page ALT "+index};
+    if(index===0){changes.h1="Native piano H1";changes.gallery=page.fields.gallery.map(g=>({...g,alt:"SEO gallery alt"}));}
+    const saved=await putSeoPage(page,changes);assert.equal(saved.status,200,JSON.stringify(saved.data));
+    assert.equal(saved.data.fields.title,changes.title);
+    assert.equal(saved.data.entry.routes.en,page.entry.routes.en);
+    const phrase="Individual page phrase "+index;
+    const created=await request("/api/seo/keywords",{method:"POST",body:{phrase,language:"en",assignments:[key]}});
+    assert.equal(created.status,201,JSON.stringify(created.data));
+    const pub=(await request("/api/public/website-seo",{auth:null})).data;assert.ok(pub.page_keywords_en[key].includes(phrase));
+  }
+  await withPublicRenderer(async get=>{
+    for(const [index,key] of keys.entries()){
+      const page=await getSeoPage(key);
+      const html=await get(page.entry.routes.en);assert.equal(html.status,200,page.entry.routes.en);
+      assert.ok(html.body.includes("<title>Page SEO title "+index+"</title>"),key);
+      assert.ok(html.body.includes('content="Page SEO description '+index+'"'),key);
+      assert.ok(html.body.includes('content="Page share '+index+'"'),key);
+      assert.ok(html.body.includes('content="Page tweet '+index+'"'),key);
+      assert.ok(html.body.includes('alt="Page ALT '+index+'"'),key);
+      const schemas=jsonLd(html.body);assert.ok(schemas.some(x=>x["@type"]===page.schema_type),key);
+      assert.equal(schemas.find(x=>x["@type"]==="WebPage").keywords[0],"Individual page phrase "+index);
+      assert.ok(html.body.includes('rel="canonical" href="https://klavierhaus.com'+page.entry.routes.en+'"'),key);
+    }
+    const p=await get((await getSeoPage(keys[0])).entry.routes.en);assert.match(p.body,/>Native piano H1<\/h1>/);assert.match(p.body,/alt="SEO gallery alt"/);
+  });
+  const old=(await getSeoPage(keys[0])).entry.routes.en;
+  const rename=await request("/api/showroom-pianos/"+piano.data.id,{method:"PUT",body:{title_en:"SEO fixture renamed piano"}});assert.equal(rename.status,200,JSON.stringify(rename.data));
+  const newPath=(await getSeoPage(keys[0])).entry.routes.en;assert.notEqual(newPath,old);
+  const second=await request("/api/showroom-pianos/"+piano.data.id,{method:"PUT",body:{title_en:"SEO fixture newest piano"}});assert.equal(second.status,200);
+  const newest=await getSeoPage(keys[0]);assert.equal(newest.fields.title,"Page SEO title 0");
+  assert.equal((await request("/api/public/website-seo",{auth:null})).data.page_keywords_en[keys[0]][0],"Individual page phrase 0");
+  await withPublicRenderer(async get=>{for(const path of [old,newPath]){const result=await get(path);assert.equal(result.status,308);assert.equal(result.headers.get("location"),newest.entry.routes.en);}});
+  const conflict=await request("/api/showroom-pianos",{method:"POST",body:{...pianoBody,title_hu:"SEO masik zongora"}});assert.equal(conflict.status,201);assert.notEqual("/pianos/"+conflict.data.slug_en,old);
+  const hide=await request("/api/showroom-pianos/"+piano.data.id,{method:"PUT",body:{published:false}});assert.equal(hide.status,200);
+  const config=(await request("/api/public/website-page-settings",{auth:null})).data;
+  assert.equal(config.metadata[keys[0]],undefined);assert.equal(config.redirects[old],undefined);
+  assert.equal((await request("/api/public/website-seo",{auth:null})).data.page_keywords_en[keys[0]],undefined);
+  assert.equal((await getSeoPage(keys[0])).entry.published,false);
+  assert.equal((await request("/api/seo/keywords",{method:"POST",body:{phrase:"Invalid target",language:"en",assignments:["piano--nonexistent"]}})).status,400);
+  const backup=require("../server/website-backup-reset").buildSnapshot(db,{scope:"all"});assert.ok(backup.tables.seo_page_metadata.length>=4);assert.ok(backup.tables.seo_redirects.length>=2);
+});
+
+test("actual Chrome Page SEO editor publishes shared metadata and is responsive",{timeout:60000},async()=>{
+  await browserRun(async({send,evaluate,wait,errors})=>{
+    await send("Page.addScriptToEvaluateOnNewDocument",{source:"if(location.origin==="+JSON.stringify(origin)+"){sessionStorage.setItem('kh_token',"+JSON.stringify(admin)+");localStorage.setItem('kh_language','en');}"});
+    await send("Emulation.setDeviceMetricsOverride",{width:1440,height:900,deviceScaleFactor:1,mobile:false});
+    await send("Page.navigate",{url:origin+"/#seo"});await wait("!!document.querySelector('.seo-metric')","overview");
+    await evaluate("document.querySelector('[data-seo-tab=pages]').click()");
+    await wait("!!document.querySelector('#seoPageMetaForm')","metadata form");
+    await evaluate("(()=>{const s=document.querySelector('#seoPageSelect');s.value='contact';s.dispatchEvent(new Event('change',{bubbles:true}));return true})()");
+    await wait("seoCenterState.page==='contact'&&!!document.querySelector('#seoPageMetaForm')","contact metadata");
+    await evaluate("(()=>{window.confirm=()=>true;const form=document.querySelector('#seoPageMetaForm');form.elements.title.value='Browser Page SEO title';form.elements.title.dispatchEvent(new Event('input',{bubbles:true}));form.querySelector('#seoPageMetaSave').click();return true})()");
+    await wait("!!document.querySelector('#seoPageMetaSave')&&document.querySelector('#seoPageMetaSave').disabled&&!seoCenterState.saving&&document.querySelector('#seoPageMetaForm').elements.title.value==='Browser Page SEO title'","saved metadata");
+    assert.equal((await getSeoPage("contact")).fields.title,"Browser Page SEO title");
+    const evidence=process.env.SEO_BROWSER_EVIDENCE;
+    for(const [width,height] of [[1440,900],[1024,768],[768,1024],[390,844],[320,720]]){
+      await send("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});await sleep(100);
+      assert.ok(await evaluate("(()=>{const e=document.querySelector('.seo-layout'),f=document.querySelector('#seoPageMetadata');return e&&f&&e.scrollWidth<=e.clientWidth+2&&f.scrollWidth<=f.clientWidth+2})()"),"Page SEO overflow "+width);
+      if(evidence&&(width===1440||width===390)){await evaluate("document.querySelector('#seoPageMetadata').scrollIntoView()");const snap=await send("Page.captureScreenshot",{format:"png"});fs.writeFileSync(path.join(evidence,"page-seo-"+width+".png"),Buffer.from(snap.data,"base64"));}
+    }
+    assert.deepEqual(errors,[]);
+  });
+});
+
+
+test("CMS headings and internal links use native content, removed URLs remain reserved, and new brands cannot collide",async()=>{
+  const home=await getSeoPage("home");
+  const heading=home.fields.headings.find(item=>item.level===3);
+  assert.ok(heading,"native H3 exists");
+  const savedHome=await putSeoPage(home,{headings:home.fields.headings.map(item=>item.index===heading.index?{...item,text:"Native SEO H3 proof"}:item)});
+  assert.equal(savedHome.status,200,JSON.stringify(savedHome.data));
+  const homeContent=(await request("/api/website-content/home?lang=en")).data.content;
+  assert.equal(heading.path.reduce((value,part)=>value[part],homeContent).title,"Native SEO H3 proof");
+  const source=await getSeoPage("our"),target=(await request("/api/seo/pages")).data.items.find(p=>p.kind==="service"&&p.published);
+  assert.ok(target);assert.ok(source.fields.links.length);
+  const oldLink=source.fields.links[0];
+  const linkFields=source.fields.links.map(item=>item.index===oldLink.index?{...item,key:target.key,label:"SEO native link proof"}:item);
+  const changed=await putSeoPage(source,{links:linkFields});assert.equal(changed.status,200,JSON.stringify(changed.data));
+  const native=(await request("/api/website-content/our?lang=en")).data.content;
+  assert.equal(oldLink.path.reduce((value,part)=>value[part],native).key,target.key);
+  await withPublicRenderer(async get=>{
+    const rendered=await get("/our");assert.equal(rendered.status,200);
+    assert.ok(rendered.body.includes('href="'+target.routes.en+'"'));assert.ok(rendered.body.includes("SEO native link proof"));
+  });
+  const invalid=linkFields.map(item=>item.index===oldLink.index?{...item,key:"https://bad.example"}:item);
+  assert.equal((await putSeoPage(changed.data,{links:invalid})).status,400);
+  assert.equal((await getSeoPage("our")).revision,changed.data.revision);
+  const removed=await request("/api/website-services/"+target.entity_id,{method:"DELETE"});assert.equal(removed.status,200);
+  const replacement=await request("/api/website-services",{method:"POST",body:{title_en:target.label_en,title_hu:target.label_hu,image_url:"https://example.test/service.webp",visible:true}});
+  assert.equal(replacement.status,201,JSON.stringify(replacement.data));
+  const replacementPage=await getSeoPage("service--"+replacement.data.id);
+  assert.notEqual(replacementPage.entry.routes.en,target.routes.en);
+  await withPublicRenderer(async get=>{
+    const deleted=await get(target.routes.en);assert.equal(deleted.status,404);
+    assert.ok(!(await get("/our")).body.includes('href="'+target.routes.en+'"'));
+  });
+  const collision=await request("/api/showroom-pianos",{method:"POST",body:{brand:"SEO Collision Brand",title_en:"SEO Collision Brand",title_hu:"SEO Collision Brand",image_url:"https://example.test/piano.webp",published:true}});
+  assert.equal(collision.status,201,JSON.stringify(collision.data));
+  const entries=(await request("/api/seo/pages")).data.items;
+  const brand=entries.find(p=>p.kind==="brand"&&p.label==="SEO Collision Brand"),piano=entries.find(p=>p.key==="piano--"+collision.data.id);
+  assert.ok(brand&&piano);assert.notEqual(brand.routes.en,piano.routes.en);assert.notEqual(brand.routes.hu,piano.routes.hu);
 });

@@ -6,6 +6,8 @@ const crypto = require("node:crypto");
 const { inspectImageFile } = require("./upload-middleware");
 const { pages, routeDefinitions, globalCopy } = require("../website/server/site-content");
 const { createRouteRegistry } = require("../website/server/seo-route-registry");
+const {publicRegistry,routeTaken,rememberRoute}=require("./seo-page-registry");
+const {registerSeoPageRoutes}=require("./seo-pages");
 const { defaultLandingSections, normalizeLandingSections } = require("./round8-domain");
 const { savedBrandOrder } = require("./website-display-order");
 const { brandRows,seedBrands } = require("./website-brand-registry");
@@ -101,7 +103,7 @@ function normalizeRoute(value, fallback) {
   if (!raw) return fallback;
   const normalized = raw.startsWith("/") ? raw : `/${raw}`;
   if (normalized.includes("//") || normalized.includes("?") || normalized.includes("#") || normalized.includes("..")) throw new Error("INVALID_WEBSITE_ROUTE");
-  return normalized === "/hu" ? "/hu/" : normalized.replace(/\/$/, "") || "/";
+  return (normalized === "/hu" || normalized === "/hu/") ? "/hu/" : normalized.replace(/\/$/, "") || "/";
 }
 
 function defaultPageRoutes() {
@@ -302,6 +304,11 @@ function registerWebsiteContentRoutes(options) {
     })();
   }
 
+  registerSeoPageRoutes({app,db,auth,admin,audit,websiteBaseUrl,
+    cmsRead:(key,lang)=>{if(!pageExists(key,lang))return null;const row=pageRow(key,lang);return {content:canonicalizePageContent(key,lang,parsePage(row,key,lang)),version:Number(row?.version||0)};},
+    cmsSave:(key,lang,content,userId)=>{const validated=validatePageDocument(key,lang,content);return publishVersion(createVersion(key,lang,validated.serialized,userId,"DRAFT"),userId);}
+  });
+
   app.get("/api/public/website-content/:pageKey", (req, res) => {
     const pageKey = String(req.params.pageKey || "");
     const language = normalizeLanguage(req.query.lang);
@@ -351,7 +358,8 @@ function registerWebsiteContentRoutes(options) {
 
   app.get("/api/public/website-page-settings", (_req, res) => {
     res.setHeader("Cache-Control", "public, max-age=0, must-revalidate, stale-while-revalidate=60");
-    res.json({ routes: pageRoutes() });
+    const {routes,redirects,canonical,metadata,dynamic_routes}=publicRegistry(db);
+    res.json({routes,redirects,canonical,metadata,dynamic_routes});
   });
   app.get("/api/public/website-design-settings", (_req, res) => { res.setHeader("Cache-Control", "public, max-age=0, must-revalidate, stale-while-revalidate=60"); res.json(designSettings()); });
   app.get("/api/public/landing-sections", (_req, res) => { res.setHeader("Cache-Control", "public, max-age=0, must-revalidate, stale-while-revalidate=30"); res.json(landingSections()); });
@@ -386,7 +394,11 @@ function registerWebsiteContentRoutes(options) {
       for (const [key, value] of Object.entries(current)) if (key !== pageKey && (value.en === routes.en || value.hu === routes.hu || value.en === routes.hu || value.hu === routes.en)) throw new Error("WEBSITE_ROUTE_ALREADY_USED");
       const before = current[pageKey]; current[pageKey] = routes;
       if (createRouteRegistry(current).errors.length) throw new Error("INVALID_WEBSITE_ROUTE");
-      db.prepare(`INSERT INTO app_settings(setting_key,setting_value,updated_by,updated_at) VALUES(?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value,updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP`).run(PAGE_ROUTE_SETTINGS_KEY, JSON.stringify(current), req.user.name || req.user.id);
+      for(const lang of LANGUAGES)if(routes[lang]!==before[lang]&&routeTaken(db,routes[lang],pageKey,lang))throw new Error("SEO_HISTORICAL_ROUTE_RESERVED");
+      db.transaction(()=>{
+        for(const lang of LANGUAGES)rememberRoute(db,pageKey,lang,before[lang],routes[lang]);
+        db.prepare(`INSERT INTO app_settings(setting_key,setting_value,updated_by,updated_at) VALUES(?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value,updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP`).run(PAGE_ROUTE_SETTINGS_KEY, JSON.stringify(current), req.user.name || req.user.id);
+      })();
       audit(req, "UPDATE_WEBSITE_ROUTE", "website", pageKey, before, routes, 1, "Public website route updated");
       res.json({ page_key: pageKey, routes });
     } catch (error) { res.status(400).json({ error: String(error.message || "INVALID_WEBSITE_ROUTE") }); }

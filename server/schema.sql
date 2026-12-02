@@ -1774,3 +1774,34 @@ CREATE TABLE IF NOT EXISTS seo_keyword_state (
 CREATE INDEX IF NOT EXISTS idx_seo_keywords_filter ON seo_keywords(status,language,country,priority);
 CREATE INDEX IF NOT EXISTS idx_seo_page_keywords_page ON seo_page_keywords(page_key,sort_order,keyword_id);
 CREATE INDEX IF NOT EXISTS idx_seo_keyword_metrics_latest ON seo_keyword_metrics(keyword_id,observed_at DESC);
+
+-- SEO page extensions: native CMS/catalog fields remain the content source.
+CREATE TABLE IF NOT EXISTS seo_page_metadata (
+  page_key TEXT NOT NULL,
+  language TEXT NOT NULL CHECK(language IN ('en','hu')),
+  metadata_json TEXT NOT NULL DEFAULT '{}',
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY(page_key,language)
+);
+CREATE TABLE IF NOT EXISTS seo_page_canonical (
+  page_key TEXT PRIMARY KEY,
+  target_key TEXT NOT NULL CHECK(page_key<>target_key),
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS seo_page_history (
+  id TEXT PRIMARY KEY,
+  page_key TEXT NOT NULL,
+  language TEXT NOT NULL CHECK(language IN ('en','hu')),
+  before_json TEXT NOT NULL,
+  after_json TEXT NOT NULL,
+  actor_id TEXT,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS seo_redirects (
+  old_path TEXT PRIMARY KEY,
+  page_key TEXT NOT NULL,
+  language TEXT NOT NULL CHECK(language IN ('en','hu')),
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_seo_page_history ON seo_page_history(page_key,language,created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_seo_redirects_page ON seo_redirects(page_key,language);

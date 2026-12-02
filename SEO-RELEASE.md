@@ -17,7 +17,7 @@ The FLUP game project must not be used. Do not push or merge into develop, modif
 | 02 | Production indexing guard, canonical host, robots, sitemap, route registry | LOCAL_PASS / PENDING_PRODUCTION |
 | 03 | SEO Control Center | LOCAL_PASS / PENDING_PRODUCTION |
 | 04 | Global/page keyword management | LOCAL_PASS / PENDING_PRODUCTION |
-| 05 | Page SEO, CMS and historical URL redirects | PENDING |
+| 05 | Page SEO, CMS and historical URL redirects | LOCAL_PASS / PENDING_PRODUCTION |
 | 06 | Google integrations | PENDING |
 | 07 | Keyword research | PENDING |
 | 08 | Competitor analysis | PENDING |
@@ -60,6 +60,19 @@ The FLUP game project must not be used. Do not push or merge into develop, modif
 - Bilingual visual catalogue with search, filters, pagination, create/edit, bulk archive/restore/category/intent/priority/assignment, CSV preview/export, source/timestamp per metric. PWA cache v34. Chrome: 1440/1024/768/390/320 px, creation/edit/filter/bulk archive and layout containment tested. Horizontal scrolling is intentional inside the wide table.
 - Full ERP final run: 299/299, including 10/10 SEO Center tests; full public website suite 26/26, including 6/6 production SEO tests. Initial Chrome reuse/overflow issues corrected; final complete regression run passed. Schema, syntax, manifests and git diff checks passed. Test records and metrics are isolated fixtures only. Full five-run release gate remains round 12.
 - Production configuration/database, paid services, AI and remote branch unchanged. Pre-release real database backup remains required.
+
+## Round 05 acceptance
+
+- Native CMS integration: shared bilingual title/description/H1, CMS H2/H3 and internal link fields; native image ALT and catalogue gallery ALT, dedicated dynamic SEO title/description only where the catalogue lacks SEO fields. Artist shared names remain editable in the artist CMS. No arbitrary H4-H6 editor; native template hierarchy is preserved.
+- Four normalized SQLite tables: seo_page_metadata, seo_page_canonical, seo_page_history, seo_redirects. Pre-migration VACUUM INTO backup with integrity verification; existing website snapshot/restore includes all four tables. No production migration or writes.
+- Admin-only no-store page list/read/write/history endpoints with optimistic revision, transaction, audit, CMS versions, safe social image URLs, canonical target validation and rollback. Internal links accept known published static/dynamic page keys or the existing consultation action; hidden/deleted dynamic targets are suppressed on public render.
+- Stable page keys for piano, brand, artist and service, separate EN/HU targets, primary-first keyword ordering with parent/global inheritance, compatibility projection and hidden target exclusion. Per-page keyword and renderer limits from round 04 unchanged.
+- Public SSR: per-page metadata, OG/Twitter, canonical and reciprocal hreflang, WebPage plus appropriate Product/Service/Person/ItemList schemas, canonical-source exclusion from sitemap. Canonical overrides require published same-kind bilingual targets, prevent chains/cycles; invalid saved targets fall back to self canonical. Search preview is approximate, not a Google result.
+- Historical route ownership and direct HTTP 308 redirects preserve query strings across repeated CMS/catalogue slug changes. Deleted entity paths remain reserved and return 404 without a valid target. New brand/piano collisions are avoided. Arbitrary past intermediate slugs from before persistent tracking cannot be reconstructed without an independent historical source.
+- Page SEO Chrome save and database readback tested at 1440/1024/768/390/320 px; desktop/mobile screenshots in seo-evidence/round05, isolated test data only. PWA cache v35. Targeted integration and CMS contract suite 17/17; full ERP suite 303/303; public website suite 26/26. No failures or skips. Schema, syntax, manifests, migration smoke and git diff checks passed.
+- Fixed pre-existing HU home-route normalization on a second CMS route edit, and regression assertion now distinguishes SEO link elements from the visible language switch. Added native H3, internal link, deletion and automatic brand collision tests.
+- Release gate: review explicitly destructive website factory-reset semantics for the four new page SEO tables and historical route ownership. Current page reset retains extension overrides/history; snapshots predating round 05 do not overwrite these new tables. Normal edits, public rendering and migration pass, but reset defaults and recovery semantics need a dedicated round-12 acceptance check before production. Verify the real street address separately; placeholder "Coming Soon" is not emitted as streetAddress.
+- Production configuration/database, paid services, AI and remote branch unchanged. Five-run final release gate and production backup remain round 12.
 
 ## Deployment checklist (after round 12)
 

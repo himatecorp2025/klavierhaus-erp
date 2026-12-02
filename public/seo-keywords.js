@@ -42,7 +42,7 @@ function seoKwCatalogMarkup(){
     seoKwField("intent",seoText("Intent","Keresési szándék"),'<select name="intent">'+seoKwOptions(seoKeywordIntents,"",any)+'</select>'),
     seoKwField("priority",seoText("Priority","Prioritás"),'<select name="priority">'+seoKwOptions(seoKeywordPriorities,"",any)+'</select>'),
     seoKwField("status",seoText("Status","Állapot"),'<select name="status">'+seoKwOptions([...seoKeywordStatuses,"ALL"],"ACTIVE")+'</select>'),
-    seoKwField("page",seoText("Assignment","Hozzárendelés"),'<select name="page">'+any+'<option value="@global">'+seoKwPage("@global")+'</option>'+Object.keys(seoPageLabels).map(page=>'<option value="'+esc(page)+'">'+seoKwPage(page)+'</option>').join("")+'</select>'),
+    seoKwField("page",seoText("Assignment","Hozzárendelés"),'<select name="page">'+any+'<option value="@global">'+seoKwPage("@global")+'</option>'+[...new Set([...Object.keys(seoPageLabels),...Object.keys(seoPageEditorState.labels)])].map(page=>'<option value="'+esc(page)+'">'+seoKwPage(page)+'</option>').join("")+'</select>'),
     seoKwField("sort",seoText("Sort","Rendezés"),'<select name="sort"><option value="priority">'+seoText("Manual priority","Manuális prioritás")+'</option><option value="computed">'+seoText("Computed score (complete first)","Számított pontszám (teljes adatok elöl)")+'</option><option value="phrase">'+seoText("Phrase","Kifejezés")+'</option><option value="recent">'+seoText("Recently updated","Legutóbb módosított")+'</option></select>')
   ].join("")+'<button class="secondary-button" type="submit">'+seoText("Apply filters","Szűrés")+'</button><button class="secondary-button" type="reset">'+seoText("Reset filters","Szűrők törlése")+'</button></form>'+
   '<div class="seo-kw-toolbar"><p id="seoKwTotal" class="seo-help" role="status"></p><button class="secondary-button" id="seoKwBulk" type="button" disabled>'+seoText("Bulk edit selected","Kijelöltek tömeges szerkesztése")+'</button></div><div id="seoKwTable" aria-live="polite">'+loading()+'</div><div class="seo-actions"><button type="button" class="secondary-button" id="seoKwPrev" disabled>'+seoText("Previous","Előző")+'</button><button type="button" class="secondary-button" id="seoKwNext" disabled>'+seoText("Next","Következő")+'</button></div></section>';
@@ -147,6 +147,7 @@ function seoBindKeywordCatalog(host,valid){
     try{
       const dataNext=await api("/api/seo/keywords?"+query+"&limit=25&offset="+(page*25),{memoryCacheMs:0});
       if(!valid()||seq!==request)return;data=dataNext;
+      for(const [key,pair] of Object.entries(data.page_labels||{}))seoPageEditorState.labels[key]=[pair.en,pair.hu];
       total.textContent=tr("Records: ","Rekordok: ")+data.total+" · "+(data.total?data.offset+1:0)+"–"+Math.min(data.offset+data.items.length,data.total);
       table.innerHTML=seoKwRows(data.items);$("#seoKwPrev",root).disabled=page===0;$("#seoKwNext",root).disabled=data.offset+data.items.length>=data.total;
       table.querySelectorAll(".seo-kw-select").forEach(box=>box.addEventListener("change",()=>{if(box.checked)selected.add(box.dataset.kwId);else selected.delete(box.dataset.kwId);const all=$("#seoKwSelectAll",root);if(all){all.checked=selected.size===data.items.length;all.indeterminate=selected.size>0&&selected.size<data.items.length;}updateSelection();}));

@@ -6,6 +6,7 @@ const { createRouteRegistry } = require("../website/server/seo-route-registry");
 const { activePianoRows, visibleBrandRows } = require("./website-brand-registry");
 const { getIntegrationProvider } = require("./system-integrations");
 const { createKeywordStore, registerKeywordRoutes } = require("./seo-keywords");
+const {pageEntries}=require("./seo-page-registry");
 
 const KEY = "website_seo_settings";
 const ROUTES_KEY = "website_page_route_settings";
@@ -30,9 +31,7 @@ function registerSeoCenter({ app, db, auth, permit, audit, env, normalizeSeoSett
   };
 
   function pages() {
-    const routeRow = db.prepare("SELECT setting_value FROM app_settings WHERE setting_key=?").get(ROUTES_KEY);
-    const registry = createRouteRegistry(parse(routeRow?.setting_value));
-    return STATIC_PAGES.map(key => ({ key, keyword_key: key === "our" ? "story" : key, routes: registry.routes[key] }));
+    return pageEntries(db,{includeHidden:true});
   }
 
   function integrations() {

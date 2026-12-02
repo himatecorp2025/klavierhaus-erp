@@ -81,7 +81,7 @@ test("public website SEO and image ALT metadata are server rendered",()=>{
   assert.match(publicRenderer,/Sitemap:/);
   assert.match(publicRenderer,/sitemap\.xml/);
 
-  assert.match(publicRenderer,/const seoKey=key==="our"\?"story":key/);
+  assert.match(publicRenderer,/pageMap\[k==="our"\?"story":k\]/);
   assert.match(css,/\.legal-document/);
   assert.match(css,/white-space:pre-wrap/);
 });

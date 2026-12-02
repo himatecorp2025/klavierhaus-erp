@@ -8,8 +8,17 @@ function seedBrands(db) {
   const existing = db.prepare("SELECT DISTINCT brand FROM website_showroom_pianos WHERE trim(brand)<>'' ORDER BY lower(brand)").all();
   const insert = db.prepare("INSERT OR IGNORE INTO website_piano_brands(slug,name) VALUES(?,?)");
   for (const row of existing) {
-    const slug = pianoBrandSlug(row.brand);
-    if (slug) insert.run(slug, trim(row.brand));
+    const name=trim(row.brand),base=pianoBrandSlug(name);
+    if(!base||db.prepare("SELECT 1 FROM website_piano_brands WHERE name=? COLLATE NOCASE OR slug=?").get(name,base))continue;
+    let slug=base,sequence=1;
+    if(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='seo_redirects'").get()){
+      const {routeTaken,brandKey}=require("./seo-page-registry");
+      while(routeTaken(db,"/pianos/"+slug,brandKey(slug),"en")||routeTaken(db,"/hu/zongorak/"+slug,brandKey(slug),"hu")||db.prepare("SELECT 1 FROM website_piano_brands WHERE slug=?").get(slug)){
+        if(sequence>10000)throw new Error("SEO_BRAND_ROUTE_EXHAUSTED");
+        slug=base.slice(0,65)+"-brand"+(sequence===1?"":"-"+sequence);sequence++;
+      }
+    }
+    insert.run(slug,name);
   }
 }
 function brandFor(db, label) {
@@ -65,6 +74,8 @@ function registerPianoBrandRoutes({ app, db, auth, permit, audit, erpBaseUrl="" 
       const name=validateName(req.body?.name),slug=pianoBrandSlug(name),cover=safeCover(req.body?.cover_url);
       if(!slug)throw new Error("INVALID_BRAND_NAME");
       if(db.prepare("SELECT 1 FROM website_piano_brands WHERE slug=? OR name=? COLLATE NOCASE").get(slug,name))return res.status(409).json({error:"BRAND_ALREADY_EXISTS"});
+      const {routeTaken,brandKey}=require("./seo-page-registry");
+      if(routeTaken(db,"/pianos/"+slug,brandKey(slug),"en")||routeTaken(db,"/hu/zongorak/"+slug,brandKey(slug),"hu"))return res.status(409).json({error:"SEO_HISTORICAL_ROUTE_RESERVED"});
       db.prepare("INSERT INTO website_piano_brands(slug,name,cover_url) VALUES(?,?,?)").run(slug,name,cover);
       const row=db.prepare("SELECT * FROM website_piano_brands WHERE slug=?").get(slug);
       audit(req,"CREATE","website_piano_brands",slug,null,row,1,"Public piano brand created");
