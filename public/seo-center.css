@@ -79,3 +79,14 @@
 .seo-page-history{min-width:0;overflow-wrap:anywhere}
 .seo-page-history pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:300px;overflow:auto;background:var(--surface-2);padding:10px;font-size:12px}
 @media(max-width:600px){.seo-page-social{padding:10px}.seo-snippet{padding:12px}}
+
+/* Round 06 provider reports: contained horizontal scrolling and accessible controls. */
+.seo-measure-table{width:100%;min-width:650px;border-collapse:collapse;font-size:13px;text-align:left}
+.seo-measure-table th,.seo-measure-table td{padding:10px;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere;max-width:320px}
+.seo-measure-table th{background:var(--surface-2);color:var(--muted)}
+#seoMeasureForm,#seoOAuthForm{min-width:0;max-width:100%}
+#seoOAuthForm{display:grid;gap:14px}
+#seoGoogleResourceResults,#seoMeasureResults{min-width:0;max-width:100%}
+#seoMeasureResults details,#seoGoogleResourceResults details{min-width:0;max-width:100%;overflow-wrap:anywhere}
+#seoMeasureResults summary{cursor:pointer;padding:8px 0}
+#seoInspectUrl{width:100%;min-width:0;max-width:100%;background:var(--surface-2);color:var(--ink)}

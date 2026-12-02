@@ -1805,3 +1805,37 @@ CREATE TABLE IF NOT EXISTS seo_redirects (
 );
 CREATE INDEX IF NOT EXISTS idx_seo_page_history ON seo_page_history(page_key,language,created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_seo_redirects_page ON seo_redirects(page_key,language);
+
+-- SEO provider observations: explicit property, request period and source.
+CREATE TABLE IF NOT EXISTS seo_provider_reports (
+  id TEXT PRIMARY KEY,
+  provider TEXT NOT NULL CHECK(provider IN ('SEARCH_CONSOLE','GA4','CLARITY')),
+  resource TEXT NOT NULL,
+  report_key TEXT NOT NULL,
+  request_json TEXT NOT NULL,
+  result_json TEXT NOT NULL,
+  observed_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_seo_provider_reports_latest ON seo_provider_reports(provider,resource,report_key,observed_at DESC);
+CREATE TABLE IF NOT EXISTS seo_sync_history (
+  id TEXT PRIMARY KEY,
+  provider TEXT NOT NULL,
+  resource TEXT NOT NULL,
+  operation TEXT NOT NULL,
+  report_key TEXT NOT NULL,
+  started_at TEXT NOT NULL,
+  finished_at TEXT,
+  status TEXT NOT NULL CHECK(status IN ('RUNNING','SUCCESS','ERROR')),
+  error_code TEXT,
+  report_id TEXT REFERENCES seo_provider_reports(id) ON DELETE SET NULL
+);
+CREATE INDEX IF NOT EXISTS idx_seo_sync_provider ON seo_sync_history(provider,resource,started_at DESC);
+CREATE TABLE IF NOT EXISTS seo_indexing_status (
+  property_url TEXT NOT NULL,
+  inspection_url TEXT NOT NULL,
+  page_key TEXT NOT NULL,
+  language TEXT NOT NULL CHECK(language IN ('en','hu')),
+  result_json TEXT NOT NULL,
+  observed_at TEXT NOT NULL,
+  PRIMARY KEY(property_url,inspection_url)
+);

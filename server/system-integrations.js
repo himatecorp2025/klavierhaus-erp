@@ -6,7 +6,7 @@ const path = require("node:path");
 
 const PROVIDERS = Object.freeze(["GOOGLE_CALENDAR", "GA4", "CLARITY", "SEARCH_CONSOLE", "RESEND", "STRIPE"]);
 const LEGACY_PROVIDERS = new Set(["GA4", "CLARITY", "SEARCH_CONSOLE"]);
-const SECRET_PROVIDERS = new Set(["GA4", "RESEND", "STRIPE"]);
+const SECRET_PROVIDERS = new Set(["GA4", "CLARITY", "RESEND", "STRIPE"]);
 const PROVIDER_PERMISSIONS = Object.freeze({ view: "system_integrations.view", edit: "system_integrations.edit", test: "system_integrations.test" });
 const BACKUP_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -49,7 +49,7 @@ function requirePermission(db, permission) { return (req, res, next) => permissi
 function normalizedConfig(provider, config = {}, env = process.env) {
   const source = config && typeof config === "object" ? config : {};
   if (provider === "GOOGLE_CALENDAR") return { calendar_id: clean(source.calendar_id || env.GOOGLE_CALENDAR_ID || "klavierhauswork@gmail.com", 500), central_email: clean(source.central_email || env.GOOGLE_CALENDAR_CENTRAL_EMAIL || "klavierhauswork@gmail.com", 500) };
-  if (provider === "GA4") return { measurement_id: clean(source.measurement_id, 80) };
+  if (provider === "GA4") return { measurement_id: clean(source.measurement_id, 80), property_id: clean(source.property_id, 20) };
   if (provider === "CLARITY") return { project_id: clean(source.project_id, 80) };
   if (provider === "SEARCH_CONSOLE") return { property_url: clean(source.property_url, 1000) };
   if (provider === "RESEND") {
@@ -64,6 +64,12 @@ function normalizedConfig(provider, config = {}, env = process.env) {
 function providerConfig(db, provider, env = process.env) { const row = secretRow(db, provider); return normalizedConfig(provider, parseJson(row?.public_config_json, {}), env); }
 function secretBundle(db, provider, env = process.env) { const row = secretRow(db, provider); if (!row?.encrypted_secret) return {}; const raw = decryptCompatible(row.encrypted_secret, env); const parsed = parseJson(raw, null); if (parsed && typeof parsed === "object") return parsed; return provider === "STRIPE" ? { secret_key: raw } : provider === "RESEND" ? { api_key: raw } : { api_secret: raw }; }
 function hasProviderSecret(db, provider) { return Boolean(secretRow(db, provider)?.encrypted_secret); }
+function getSeoProviderCredentials(db,provider,env=process.env){
+  const config=providerConfig(db,provider,env),enabled=systemEnabled(db)&&providerEnabled(db,provider);
+  let export_token="";
+  if(provider==="CLARITY"&&enabled){try{const bundle=secretBundle(db,provider,env);export_token=bundle.export_token||bundle.token||"";}catch(_error){}}
+  return {config,enabled,has_export_token:Boolean(export_token),export_token};
+}
 
 function migrateLegacyIntegrationSecrets(db, env = process.env) {
   if (!encryptionReady(env) || !tableExists(db, "website_integration_settings")) return { migrated: 0, skipped: true };
@@ -108,7 +114,40 @@ function publicProvider(db, provider, env = process.env) {
 }
 function writeHealth(db, provider, ok, error = null, connected = true, userId = null) { ensureHealth(db, provider, userId); db.prepare(`UPDATE system_integration_health SET status=?,last_tested_at=CURRENT_TIMESTAMP,last_success_at=CASE WHEN ? THEN CURRENT_TIMESTAMP ELSE last_success_at END,last_connection_at=CASE WHEN ? THEN CURRENT_TIMESTAMP ELSE last_connection_at END,last_error=?,updated_by_user_id=?,updated_at=CURRENT_TIMESTAMP WHERE provider=?`).run(ok ? (connected ? "CONNECTED" : "CONFIGURED") : "ERROR", ok ? 1 : 0, ok && connected ? 1 : 0, ok ? null : clean(error, 1000), userId, provider); }
 async function jsonFetch(url, init = {}) { const response = await fetch(url, init); const text = await response.text(); let body = {}; try { body = text ? JSON.parse(text) : {}; } catch (_error) { body = { raw: text }; } if (!response.ok) { const error = new Error(clean(body.error_description || body.error?.message || body.message || body.error || `HTTP_${response.status}`, 500)); error.status = response.status; error.body = body; throw error; } return { response, body, text }; }
-async function marketingGoogleAccessToken(db, env = process.env) { const row = db.prepare("SELECT * FROM website_integration_settings WHERE provider='GOOGLE_OAUTH'").get(); if (!row?.encrypted_secret || row.status !== "CONNECTED") throw new Error("GOOGLE_OAUTH_NOT_CONNECTED"); const value = parseJson(decryptCompatible(row.encrypted_secret, env), null); if (!value?.tokens?.access_token) throw new Error("GOOGLE_OAUTH_NOT_CONNECTED"); if (Number(value.tokens.expires_at || 0) > Date.now() + 60000) return value.tokens.access_token; if (!value.tokens.refresh_token) throw new Error("GOOGLE_OAUTH_REFRESH_TOKEN_MISSING"); const config = parseJson(row.public_config_json); const { body: refreshed } = await jsonFetch("https://oauth2.googleapis.com/token", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ client_id: clean(config.client_id), client_secret: value.client_secret, refresh_token: value.tokens.refresh_token, grant_type: "refresh_token" }) }); if (!refreshed.access_token) throw new Error("GOOGLE_OAUTH_REFRESH_FAILED"); value.tokens = { ...value.tokens, ...refreshed, expires_at: Date.now() + Number(refreshed.expires_in || 3600) * 1000 }; db.prepare("UPDATE website_integration_settings SET encrypted_secret=?,last_error=NULL,updated_at=CURRENT_TIMESTAMP WHERE provider='GOOGLE_OAUTH'").run(encrypt(JSON.stringify(value), env)); return value.tokens.access_token; }
+function marketingGoogleScopes(db,env=process.env){
+  const row=db.prepare("SELECT status,encrypted_secret FROM website_integration_settings WHERE provider='GOOGLE_OAUTH'").get();
+  if(row?.status!=="CONNECTED"||!row.encrypted_secret)return [];
+  try{const tokens=parseJson(decryptCompatible(row.encrypted_secret,env),null)?.tokens;return String(tokens?.scope||"").split(/\s+/).filter(Boolean);}catch(_){return [];}
+}
+const googleRefreshFlights=new WeakMap();
+async function marketingGoogleAccessToken(db,env=process.env){
+  if(!systemEnabled(db))throw new Error("GOOGLE_OAUTH_DISABLED");
+  const row=db.prepare("SELECT * FROM website_integration_settings WHERE provider='GOOGLE_OAUTH'").get();
+  if(!row?.encrypted_secret||row.status!=="CONNECTED")throw new Error("GOOGLE_OAUTH_NOT_CONNECTED");
+  let value;try{value=parseJson(decryptCompatible(row.encrypted_secret,env),null);}catch(_){throw new Error("GOOGLE_OAUTH_DECRYPT_FAILED");}
+  if(!value?.tokens?.access_token)throw new Error("GOOGLE_OAUTH_NOT_CONNECTED");
+  if(Number(value.tokens.expires_at||0)>Date.now()+60000)return value.tokens.access_token;
+  if(!value.tokens.refresh_token)throw new Error("GOOGLE_OAUTH_REFRESH_TOKEN_MISSING");
+  if(googleRefreshFlights.has(db))return googleRefreshFlights.get(db);
+  const pending=(async()=>{
+    try{
+      const config=parseJson(row.public_config_json);
+      const response=await fetch("https://oauth2.googleapis.com/token",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({client_id:clean(config.client_id),client_secret:value.client_secret,refresh_token:value.tokens.refresh_token,grant_type:"refresh_token"}),redirect:"error",signal:AbortSignal.timeout(20000)});
+      const refreshed=await response.json();
+      if(!response.ok||!refreshed.access_token)throw new Error("GOOGLE_OAUTH_REFRESH_FAILED");
+      value.tokens={...value.tokens,...refreshed,expires_at:Date.now()+Number(refreshed.expires_in||3600)*1000};
+      const updated=db.prepare("UPDATE website_integration_settings SET encrypted_secret=?,last_error=NULL,updated_at=CURRENT_TIMESTAMP WHERE provider='GOOGLE_OAUTH' AND encrypted_secret=? AND status='CONNECTED'").run(encrypt(JSON.stringify(value),env),row.encrypted_secret);
+      if(!updated.changes)throw new Error("GOOGLE_OAUTH_CONFIGURATION_CHANGED");
+      return value.tokens.access_token;
+    }catch(error){
+      const code=error.message==="GOOGLE_OAUTH_CONFIGURATION_CHANGED"?error.message:"GOOGLE_OAUTH_REFRESH_FAILED";
+      db.prepare("UPDATE website_integration_settings SET last_error=? WHERE provider='GOOGLE_OAUTH' AND encrypted_secret=?").run(code,row.encrypted_secret);
+      throw new Error(code);
+    }
+  })();
+  googleRefreshFlights.set(db,pending);
+  try{return await pending;}finally{googleRefreshFlights.delete(db);}
+}
 
 async function testProvider({ db, provider, body, googleCalendar, env }) {
   if (!systemEnabled(db)) throw Object.assign(new Error("SYSTEM_INTEGRATIONS_DISABLED"), { status: 409 });
@@ -130,15 +169,20 @@ function saveProvider(db, provider, body, user, env = process.env) {
   const legacySecret = clean(body?.secret, 20000);
   let bundle = existing?.encrypted_secret ? secretBundle(db, provider, env) : {};
   if (provider === "GA4" && (legacySecret || secrets.api_secret !== undefined)) bundle.api_secret = clean(secrets.api_secret ?? legacySecret, 20000);
+  if(provider==="CLARITY"){
+    const previous=providerConfig(db,provider,env);
+    if(existing&&previous.project_id!==config.project_id){bundle={};encrypted=null;hint="";}
+    if(legacySecret||secrets.export_token!==undefined){const token=clean(secrets.export_token??legacySecret,20000);bundle=token?{export_token:token}:{};if(!token){encrypted=null;hint="";}}
+  }
   if (provider === "RESEND" && (legacySecret || secrets.api_key !== undefined)) bundle.api_key = clean(secrets.api_key ?? legacySecret, 20000);
   if (provider === "STRIPE") { if (legacySecret || secrets.secret_key !== undefined) bundle.secret_key = clean(secrets.secret_key ?? legacySecret, 20000); if (secrets.webhook_secret !== undefined) bundle.webhook_secret = clean(secrets.webhook_secret, 20000); }
-  if (SECRET_PROVIDERS.has(provider) && Object.keys(bundle).length && body?.clear_secret !== true) { if (!encryptionReady(env)) throw Object.assign(new Error("SYSTEM_INTEGRATION_ENCRYPTION_KEY_REQUIRED"), { status: 503 }); encrypted = encrypt(JSON.stringify(bundle), env); hint = secretHint(bundle.api_secret || bundle.api_key || bundle.secret_key || ""); }
+  if (SECRET_PROVIDERS.has(provider) && Object.keys(bundle).length && body?.clear_secret !== true) { if (!encryptionReady(env)) throw Object.assign(new Error("SYSTEM_INTEGRATION_ENCRYPTION_KEY_REQUIRED"), { status: 503 }); encrypted = encrypt(JSON.stringify(bundle), env); hint = secretHint(bundle.api_secret || bundle.api_key || bundle.secret_key || bundle.export_token || bundle.token || ""); }
   db.prepare(`INSERT INTO system_integration_secrets(provider,public_config_json,encrypted_secret,secret_hint,updated_by_user_id,updated_at) VALUES(?,?,?,?,?,CURRENT_TIMESTAMP)
     ON CONFLICT(provider) DO UPDATE SET public_config_json=excluded.public_config_json,encrypted_secret=excluded.encrypted_secret,secret_hint=excluded.secret_hint,updated_by_user_id=excluded.updated_by_user_id,updated_at=CURRENT_TIMESTAMP`)
     .run(provider, JSON.stringify(config), encrypted, hint, user.id);
   ensureHealth(db, provider, user.id); db.prepare("UPDATE system_integration_health SET status=CASE WHEN enabled=1 THEN 'CONFIGURED' ELSE 'DISCONNECTED' END,last_error=NULL,updated_by_user_id=?,updated_at=CURRENT_TIMESTAMP WHERE provider=?").run(user.id, provider);
 }
-function revealProviderSecret(db, provider, env = process.env) { if (!SECRET_PROVIDERS.has(provider)) throw Object.assign(new Error("INTEGRATION_SECRET_NOT_REVEALABLE"), { status: 404 }); const bundle = secretBundle(db, provider, env); if (provider === "GA4") return { api_secret: bundle.api_secret || "" }; if (provider === "RESEND") return { api_key: bundle.api_key || "" }; return { secret_key: bundle.secret_key || "", webhook_secret: bundle.webhook_secret || "" }; }
+function revealProviderSecret(db, provider, env = process.env) { if (!SECRET_PROVIDERS.has(provider) || provider==="CLARITY") throw Object.assign(new Error("INTEGRATION_SECRET_NOT_REVEALABLE"), { status: 404 }); const bundle = secretBundle(db, provider, env); if (provider === "GA4") return { api_secret: bundle.api_secret || "" }; if (provider === "RESEND") return { api_key: bundle.api_key || "" }; return { secret_key: bundle.secret_key || "", webhook_secret: bundle.webhook_secret || "" }; }
 function countProviderRecords(db, provider) { const counts = { health: healthRow(db, provider) ? 1 : 0, secret_settings: secretRow(db, provider) ? 1 : 0, legacy_marketing_settings: 0, calendar_connection: 0, imported_calendar_events_preserved: 0 }; if (LEGACY_PROVIDERS.has(provider)) counts.legacy_marketing_settings = db.prepare("SELECT COUNT(*) c FROM website_integration_settings WHERE provider=?").get(provider).c; if (provider === "GOOGLE_CALENDAR") { counts.calendar_connection = db.prepare("SELECT COUNT(*) c FROM calendar_integrations WHERE provider='GOOGLE'").get().c; counts.imported_calendar_events_preserved = tableExists(db, "external_calendar_events") ? db.prepare("SELECT COUNT(*) c FROM external_calendar_events WHERE provider='GOOGLE'").get().c : 0; } return counts; }
 function backupDirectory(env = process.env) { return path.join(clean(env.BACKUP_DIR || path.join(__dirname, "backups"), 2000), "system-integrations"); }
 function cleanupBackups(db, env = process.env) { const cutoff = new Date(Date.now() - BACKUP_RETENTION_MS).toISOString(); const rows = db.prepare("SELECT id,backup_file_path FROM system_integration_backups WHERE created_at<?").all(cutoff); for (const row of rows) { try { if (row.backup_file_path) fs.rmSync(row.backup_file_path, { force: true }); } catch (_e) {} } db.prepare("DELETE FROM system_integration_backups WHERE created_at<?").run(cutoff); }
@@ -172,4 +216,4 @@ function registerSystemIntegrationRoutes(options) {
   app.delete("/api/system-integrations/:provider", auth, requireSuperadmin, (req, res) => { try { const provider = providerOrThrow(req.params.provider), raw = clean(req.body?.confirmation_token, 1000), typed = clean(req.body?.confirmation_text, 200); if (!raw || typed !== `DELETE ${provider}`) return res.status(400).json({ error: "TWO_STEP_CONFIRMATION_REQUIRED" }); const hash = crypto.createHash("sha256").update(raw).digest("hex"), token = db.prepare("SELECT * FROM system_integration_delete_tokens WHERE token_hash=? AND provider=? AND requested_by_user_id=?").get(hash, provider, req.user.id); if (!token || Date.parse(token.expires_at) <= Date.now()) return res.status(400).json({ error: "DELETE_CONFIRMATION_EXPIRED" }); const snapshot = { provider, counts: parseJson(token.record_counts_json), health: healthRow(db, provider), secret: secretRow(db, provider), legacy: LEGACY_PROVIDERS.has(provider) ? db.prepare("SELECT * FROM website_integration_settings WHERE provider=?").get(provider) : null, calendar: provider === "GOOGLE_CALENDAR" ? db.prepare("SELECT * FROM calendar_integrations WHERE provider='GOOGLE'").get() : null }; const backup = createExternalBackup(db, provider, snapshot, req.user.id, env); const tx = db.transaction(() => { db.prepare("DELETE FROM system_integration_health WHERE provider=?").run(provider); db.prepare("DELETE FROM system_integration_secrets WHERE provider=?").run(provider); if (LEGACY_PROVIDERS.has(provider)) db.prepare("DELETE FROM website_integration_settings WHERE provider=?").run(provider); if (provider === "GOOGLE_CALENDAR") { db.prepare(`UPDATE calendar_integrations SET status='DISCONNECTED',access_token_encrypted=NULL,refresh_token_encrypted=NULL,token_expiry=NULL,sync_token=NULL,channel_id=NULL,resource_id=NULL,channel_token=NULL,channel_expires_at=NULL,last_error=NULL,updated_at=CURRENT_TIMESTAMP WHERE provider='GOOGLE'`).run(); db.prepare("DELETE FROM calendar_oauth_states").run(); db.prepare("DELETE FROM system_integration_test_tokens WHERE provider='GOOGLE_CALENDAR'").run(); } db.prepare("DELETE FROM system_integration_delete_tokens WHERE token_hash=?").run(hash); }); tx(); ensureHealth(db, provider, req.user.id); db.prepare("UPDATE system_integration_health SET enabled=0,status='DISCONNECTED',updated_by_user_id=? WHERE provider=?").run(req.user.id, provider); applyRuntimeProvider({ db, provider, services, googleCalendar, env }); const verification = countProviderRecords(db, provider); const connectedCalendar = provider === "GOOGLE_CALENDAR" ? db.prepare("SELECT COUNT(*) c FROM calendar_integrations WHERE provider='GOOGLE' AND (status='CONNECTED' OR access_token_encrypted IS NOT NULL OR refresh_token_encrypted IS NOT NULL)").get().c : 0; if (verification.secret_settings || verification.legacy_marketing_settings || connectedCalendar) return res.status(500).json({ error: "DATABASE_DELETE_VERIFICATION_FAILED", verification, backup_id: backup.id }); res.json({ ok: true, provider, backup_id: backup.id, backup_sha256: backup.sha, verification, preserved: provider === "GOOGLE_CALENDAR" ? ["external_calendar_events", "calendar_sync_log"] : [] }); } catch (error) { res.status(error.status || 400).json({ error: error.message || "INTEGRATION_DELETE_FAILED" }); } });
 }
 
-module.exports = { PROVIDERS, PROVIDER_PERMISSIONS, encrypt, decryptCompatible, encryptionReady, createIntegrationCipher, migrateLegacyIntegrationSecrets, hydrateRuntimeSecrets, registerSystemIntegrationRoutes, saveIntegrationProvider: saveProvider, getIntegrationProvider: publicProvider, testIntegrationProvider: testProvider, _test: { normalizedConfig, providerConfig, secretBundle, saveProvider, publicProvider, permissionAllowed, providerEnabled, createExternalBackup, cleanupBackups, applyRuntimeProvider, systemEnabled } };
+module.exports = { PROVIDERS, PROVIDER_PERMISSIONS, marketingGoogleAccessToken, marketingGoogleScopes, getSeoProviderCredentials, encrypt, decryptCompatible, encryptionReady, createIntegrationCipher, migrateLegacyIntegrationSecrets, hydrateRuntimeSecrets, registerSystemIntegrationRoutes, saveIntegrationProvider: saveProvider, getIntegrationProvider: publicProvider, testIntegrationProvider: testProvider, _test: { normalizedConfig, providerConfig, secretBundle, saveProvider, publicProvider, permissionAllowed, providerEnabled, createExternalBackup, cleanupBackups, applyRuntimeProvider, systemEnabled } };

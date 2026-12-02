@@ -18,7 +18,7 @@ The FLUP game project must not be used. Do not push or merge into develop, modif
 | 03 | SEO Control Center | LOCAL_PASS / PENDING_PRODUCTION |
 | 04 | Global/page keyword management | LOCAL_PASS / PENDING_PRODUCTION |
 | 05 | Page SEO, CMS and historical URL redirects | LOCAL_PASS / PENDING_PRODUCTION |
-| 06 | Google integrations | PENDING |
+| 06 | Google integrations | LOCAL_PASS / EXTERNAL_CONFIGURATION_UNVERIFIED / PENDING_PRODUCTION |
 | 07 | Keyword research | PENDING |
 | 08 | Competitor analysis | PENDING |
 | 09 | Automated audit | PENDING |
@@ -73,6 +73,19 @@ The FLUP game project must not be used. Do not push or merge into develop, modif
 - Fixed pre-existing HU home-route normalization on a second CMS route edit, and regression assertion now distinguishes SEO link elements from the visible language switch. Added native H3, internal link, deletion and automatic brand collision tests.
 - Release gate: review explicitly destructive website factory-reset semantics for the four new page SEO tables and historical route ownership. Current page reset retains extension overrides/history; snapshots predating round 05 do not overwrite these new tables. Normal edits, public rendering and migration pass, but reset defaults and recovery semantics need a dedicated round-12 acceptance check before production. Verify the real street address separately; placeholder "Coming Soon" is not emitted as streetAddress.
 - Production configuration/database, paid services, AI and remote branch unchanged. Five-run final release gate and production backup remain round 12.
+
+## Round 06 acceptance
+
+- New authenticated no-store endpoints for integrations/status, search-performance saved report, integration sync, published URL inspection, submitted sitemap read and explicit sitemap submission. Existing SEO Center and System Integrations UI share the existing ERP session and provider settings. Search Performance, Indexing and Integrations now have real backend paths.
+- Three SQLite tables: seo_provider_reports, seo_sync_history, seo_indexing_status. Property-scoped measurement snapshots, request metadata, source, UTC observation timestamp, prior successful observations retained after failed attempts. Missing data remains null. Full database migration backup precedes table creation; analytics observations are not website CMS content snapshot data. Dedicated analytics retention/restore and factory-reset decisions remain release-gate checks.
+- Search Console: finalized Web-search totals queried separately from date/query/page/country/device detail, exact filters, 7/28/90/183/365-day presets and custom dates, up to 366-day query range. Local detail limit 5,000 rows, explicitly not exhaustive. GSC impressions are not market search volume; no unsupported language/region attribution or automatic keyword identity merging. Property must cover the configured website origin.
+- GA4: numeric Property ID distinct from measurement tag ID; reporting uses OAuth Data API and Organic Search channel filter. Separate period totals and daily rows; user counts are not summed; thresholding/data-loss flags shown. Tag delivery/Measurement Protocol validation does not establish reporting access.
+- Clarity: project ID and encrypted write-only export token in existing provider storage. Project changes clear prior credentials unless new token supplied. Numeric aggregate export only, 24/48/72-hour rolling window, 10 attempts per rolling 24 hours per project; no visitor recordings, referrer URLs or overlapping-window summation.
+- Shared Google OAuth refresh single-flight, 20-second HTTP timeout, encrypted token persistence guarded against concurrent configuration change. Resource discovery paginates Analytics account summaries and no longer converts provider errors into successful empty results. Expiry comparison fixed for stored ISO OAuth states. Superadmin credential management and read-only Google authorization by default. Existing system enable flags honored for reporting.
+- URL Inspection shows Google's known indexed-version result (not a live URL test); actual registry URLs only. Counts are inspected sample size and PASS verdicts, not entire Google index counts. Sitemap listing reads Google data. Submission requires Superadmin, explicit confirmation, webmasters write scope, own HTTPS property and a reachable non-noindex XML sitemap. No actual sitemap was submitted in this development round.
+- Report calls are manually initiated, use fixed provider endpoints, timeout and conservative local quota/cooldown; failure codes do not expose provider response bodies or tokens. Automatic persistent scheduling/retry policy is round 10; dashboard comparison, historical reports/export and retention review are round 11/12.
+- Isolated ERP integration tests use controlled external API responses, not live provider credentials. Full ERP run: 306/306; website suite: 26/26; final targeted SEO suite 17/17 after index-status label fix. Schema, syntax, manifests, migration smoke and git diff checks passed. Chrome checked saved GSC, GA4, Clarity, indexing and integration views; 1440/1024/768/390/320 px, desktop/mobile evidence in seo-evidence/round06. PWA cache v36.
+- External acceptance remains unverified: configure/verify actual GSC property, Google OAuth client/redirect URI and enabled Search Console, Analytics Admin and Analytics Data APIs, authorized GA4 numeric property, Clarity project and valid export token. Obtain explicit consent for optional sitemap write scope and confirm live sitemap availability after release. No fake live data, no production changes, no paid resources, no AI, no remote push.
 
 ## Deployment checklist (after round 12)
 

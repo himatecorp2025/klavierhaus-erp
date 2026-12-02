@@ -7,6 +7,7 @@ const { activePianoRows, visibleBrandRows } = require("./website-brand-registry"
 const { getIntegrationProvider } = require("./system-integrations");
 const { createKeywordStore, registerKeywordRoutes } = require("./seo-keywords");
 const {pageEntries}=require("./seo-page-registry");
+const {registerSeoMeasurementRoutes}=require("./seo-measurements");
 
 const KEY = "website_seo_settings";
 const ROUTES_KEY = "website_page_route_settings";
@@ -17,12 +18,13 @@ function parse(value, fallback = {}) {
   try { return JSON.parse(value || ""); } catch (_) { return fallback; }
 }
 
-function registerSeoCenter({ app, db, auth, permit, audit, env, normalizeSeoSettings }) {
+function registerSeoCenter({ app, db, auth, permit, requireSuperadmin, audit, env, normalizeSeoSettings, websiteBaseUrl }) {
   const admin = permit("ADMIN");
   const noStore = (_req, res, next) => { res.setHeader("Cache-Control", "no-store"); next(); };
   const keywordStore=createKeywordStore(db,normalizeSeoSettings);
   keywordStore.sync();
   registerKeywordRoutes({app,auth,admin,noStore,audit,store:keywordStore});
+  const measurementService=registerSeoMeasurementRoutes({app,db,auth,admin,requireSuperadmin,noStore,audit,env,websiteBaseUrl});
   const read = () => {
     const row = db.prepare("SELECT setting_value,updated_at,updated_by FROM app_settings WHERE setting_key=?").get(KEY);
     const settings = normalizeSeoSettings(parse(row?.setting_value), !row);
@@ -55,10 +57,13 @@ function registerSeoCenter({ app, db, auth, permit, audit, env, normalizeSeoSett
       visible_services: db.prepare("SELECT COUNT(*) AS n FROM website_services WHERE visible=1").get().n,
       published_artists: db.prepare("SELECT COUNT(*) AS n FROM website_artists WHERE published=1").get().n
     };
+    const observed=measurementService.overview();
+    const search=observed.search.status==="MEASURED"?observed.search.measurement?.result?.totals:null;
     res.json({
       config: { enabled: settings.enabled, source: settings.updated_at ? "SAVED" : "DEFAULTS", updated_at: settings.updated_at },
       counts, integrations: integrations(),
-      measurements: { seo_health_score: null, indexed_urls: null, clicks: null, impressions: null, ctr: null, average_position: null, status: "NOT_MEASURED" },
+      measurements: { seo_health_score: null, indexed_urls: null, clicks: search?.clicks??null, impressions: search?.impressions??null, ctr: search?.ctr??null, average_position: search?.average_position??null, status: search?"MEASURED":"NOT_MEASURED" },
+      provider_observations:observed,
       generated_at: new Date().toISOString()
     });
   });

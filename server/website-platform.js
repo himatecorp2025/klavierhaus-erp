@@ -8,7 +8,8 @@ const { registerSeoCenter } = require("./seo-center");
 const {dynamicKey,pageEntries,allocateSlug,rememberEntityRoutes}=require("./seo-page-registry");
 
 const { SAMPLE_VERSION_KEY } = require("./sample-content");
-const { createIntegrationCipher, saveIntegrationProvider, getIntegrationProvider, testIntegrationProvider } = require("./system-integrations");
+const { createIntegrationCipher, saveIntegrationProvider, getIntegrationProvider, testIntegrationProvider, marketingGoogleAccessToken } = require("./system-integrations");
+const {providerJson}=require("./seo-measurements");
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const PROVIDERS = new Set(["GA4", "SEARCH_CONSOLE", "GOOGLE_OAUTH", "CLARITY"]);
@@ -131,7 +132,7 @@ function registerWebsitePlatformRoutes(options) {
     erpBaseUrl = "", websiteBaseUrl = "", transactionalEmail, env = process.env
   } = options;
   const admin = permit("ADMIN");
-  const keywordStore = registerSeoCenter({ app, db, auth, permit, audit, env, normalizeSeoSettings });
+  const keywordStore = registerSeoCenter({ app, db, auth, permit, requireSuperadmin, audit, env, normalizeSeoSettings, websiteBaseUrl });
   const baseUrl = String(erpBaseUrl || "").replace(/\/$/, "");
   const publicWebsiteUrl = String(websiteBaseUrl || "").replace(/\/$/, "");
   const sampleAsset = (fileName) => `${publicWebsiteUrl}/assets/media/${fileName}`;
@@ -457,7 +458,11 @@ function registerWebsitePlatformRoutes(options) {
       try { saveIntegrationProvider(db, provider, req.body || {}, req.user, env); return res.json(getIntegrationProvider(db, provider, env)); }
       catch (error) { return res.status(error.status || 400).json({ error: error.message }); }
     }
-    const config = req.body?.config && typeof req.body.config === "object" ? req.body.config : {};
+    const config = {client_id:clean(req.body?.config?.client_id,300)};
+    if(!/\.apps\.googleusercontent\.com$/.test(config.client_id))return res.status(400).json({error:"GOOGLE_OAUTH_CLIENT_ID_INVALID"});
+    const prior=db.prepare("SELECT public_config_json,encrypted_secret,status FROM website_integration_settings WHERE provider=?").get(provider);
+    if(!req.body?.secret&&(!prior?.encrypted_secret||parseJson(prior.public_config_json).client_id!==config.client_id))return res.status(400).json({error:"GOOGLE_OAUTH_CLIENT_SECRET_REQUIRED"});
+    if(!req.body?.secret&&prior?.status==="CONNECTED")return res.json({provider,status:prior.status,config,has_secret:true});
     if (req.body?.secret && !cipher.ready()) return res.status(503).json({ error: "SYSTEM_INTEGRATION_ENCRYPTION_KEY_REQUIRED" });
     const secret = clean(req.body?.secret, 10000);
     db.prepare(`INSERT INTO website_integration_settings(provider,status,public_config_json,encrypted_secret,updated_by_user_id,updated_at)
@@ -484,23 +489,24 @@ function registerWebsitePlatformRoutes(options) {
     const row = db.prepare("SELECT * FROM website_integration_settings WHERE provider='GOOGLE_OAUTH'").get();
     const config = parseJson(row?.public_config_json);
     if (!row || !/\.apps\.googleusercontent\.com$/.test(clean(config.client_id)) || !row.encrypted_secret) return res.status(400).json({ error: "GOOGLE_OAUTH_NOT_CONFIGURED" });
+    if(!cipher.ready())return res.status(503).json({error:"SYSTEM_INTEGRATION_ENCRYPTION_KEY_REQUIRED"});
     const rawState = crypto.randomBytes(32).toString("base64url");
     const stateHash = crypto.createHash("sha256").update(rawState).digest("hex");
     const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
-    db.prepare("DELETE FROM website_integration_oauth_states WHERE expires_at<=CURRENT_TIMESTAMP").run();
+    db.prepare("DELETE FROM website_integration_oauth_states WHERE datetime(expires_at)<=CURRENT_TIMESTAMP").run();
     db.prepare("INSERT INTO website_integration_oauth_states(state_hash,provider,user_id,expires_at) VALUES(?,'GOOGLE',?,?)").run(stateHash, req.user.id, expiresAt);
     const redirectUri = `${baseUrl}/api/marketing/google/callback`;
     const query = new URLSearchParams({
       client_id: clean(config.client_id), redirect_uri: redirectUri, response_type: "code", access_type: "offline", prompt: "consent",
       include_granted_scopes: "true", state: rawState,
-      scope: "openid email https://www.googleapis.com/auth/webmasters.readonly https://www.googleapis.com/auth/analytics.readonly"
+      scope: "openid email "+(req.body?.sitemap_write===true?"https://www.googleapis.com/auth/webmasters":"https://www.googleapis.com/auth/webmasters.readonly")+" https://www.googleapis.com/auth/analytics.readonly"
     });
     res.json({ authorization_url: `https://accounts.google.com/o/oauth2/v2/auth?${query.toString()}`, redirect_uri: redirectUri, expires_at: expiresAt });
   });
 
   app.get("/api/marketing/google/callback", async (req, res) => {
     const stateHash = crypto.createHash("sha256").update(clean(req.query.state, 500)).digest("hex");
-    const state = db.prepare("SELECT * FROM website_integration_oauth_states WHERE state_hash=? AND expires_at>CURRENT_TIMESTAMP").get(stateHash);
+    const state = db.prepare("SELECT * FROM website_integration_oauth_states WHERE state_hash=? AND datetime(expires_at)>CURRENT_TIMESTAMP").get(stateHash);
     if (!state || !clean(req.query.code, 3000)) return res.status(400).send("Google OAuth state expired or invalid.");
     db.prepare("DELETE FROM website_integration_oauth_states WHERE state_hash=?").run(stateHash);
     const row = db.prepare("SELECT * FROM website_integration_settings WHERE provider='GOOGLE_OAUTH'").get();
@@ -510,48 +516,44 @@ function registerWebsitePlatformRoutes(options) {
     const prior = parseJson(storedSecret, null);
     const clientSecret = typeof prior === "object" && prior?.client_secret ? prior.client_secret : storedSecret;
     try {
-      const tokenResponse = await fetch("https://oauth2.googleapis.com/token", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ code: clean(req.query.code, 3000), client_id: clean(config.client_id), client_secret: clientSecret, redirect_uri: `${baseUrl}/api/marketing/google/callback`, grant_type: "authorization_code" }) });
+      const tokenResponse = await fetch("https://oauth2.googleapis.com/token", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ code: clean(req.query.code, 3000), client_id: clean(config.client_id), client_secret: clientSecret, redirect_uri: `${baseUrl}/api/marketing/google/callback`, grant_type: "authorization_code" }),redirect:"error",signal:AbortSignal.timeout(20000) });
       const tokens = await tokenResponse.json();
       if (!tokenResponse.ok || !tokens.access_token) throw new Error(clean(tokens.error_description || tokens.error || "GOOGLE_TOKEN_EXCHANGE_FAILED", 500));
+      if(!tokens.refresh_token&&prior?.tokens?.refresh_token)tokens.refresh_token=prior.tokens.refresh_token;
       tokens.expires_at = Date.now() + Number(tokens.expires_in || 3600) * 1000;
       db.prepare("UPDATE website_integration_settings SET status='CONNECTED',encrypted_secret=?,last_tested_at=CURRENT_TIMESTAMP,last_error=NULL,updated_at=CURRENT_TIMESTAMP WHERE provider='GOOGLE_OAUTH'")
         .run(cipher.encrypt(JSON.stringify({ client_secret: clientSecret, tokens })));
-      res.redirect(`${baseUrl}/?marketing=google-connected`);
+      res.redirect(`${baseUrl}/#seo`);
     } catch (error) {
-      db.prepare("UPDATE website_integration_settings SET status='ERROR',last_error=?,updated_at=CURRENT_TIMESTAMP WHERE provider='GOOGLE_OAUTH'").run(clean(error.message, 500));
+      db.prepare("UPDATE website_integration_settings SET status='ERROR',last_error=?,updated_at=CURRENT_TIMESTAMP WHERE provider='GOOGLE_OAUTH'").run("GOOGLE_OAUTH_TOKEN_EXCHANGE_FAILED");
       res.status(502).send("Google OAuth token exchange failed.");
     }
   });
 
-  async function googleAccessToken() {
-    const row = db.prepare("SELECT * FROM website_integration_settings WHERE provider='GOOGLE_OAUTH'").get();
-    if (!row?.encrypted_secret || row.status !== "CONNECTED") throw new Error("GOOGLE_OAUTH_NOT_CONNECTED");
-    const value = parseJson(cipher.decrypt(row.encrypted_secret), null);
-    if (!value?.tokens?.access_token) throw new Error("GOOGLE_OAUTH_NOT_CONNECTED");
-    if (Number(value.tokens.expires_at || 0) > Date.now() + 60000) return value.tokens.access_token;
-    if (!value.tokens.refresh_token) throw new Error("GOOGLE_OAUTH_REFRESH_TOKEN_MISSING");
-    const config = parseJson(row.public_config_json);
-    const response = await fetch("https://oauth2.googleapis.com/token", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ client_id: clean(config.client_id), client_secret: value.client_secret, refresh_token: value.tokens.refresh_token, grant_type: "refresh_token" }) });
-    const refreshed = await response.json();
-    if (!response.ok || !refreshed.access_token) throw new Error("GOOGLE_OAUTH_REFRESH_FAILED");
-    value.tokens = { ...value.tokens, ...refreshed, expires_at: Date.now() + Number(refreshed.expires_in || 3600) * 1000 };
-    db.prepare("UPDATE website_integration_settings SET encrypted_secret=?,last_error=NULL,updated_at=CURRENT_TIMESTAMP WHERE provider='GOOGLE_OAUTH'").run(cipher.encrypt(JSON.stringify(value)));
-    return value.tokens.access_token;
-  }
-
-  app.get("/api/marketing/google/resources", auth, admin, async (_req, res) => {
+  app.get("/api/marketing/google/resources", auth, admin, async (req, res) => {
+    res.setHeader("Cache-Control","no-store");
+    if(rateLimited("google-resources:"+req.user.id,5,60000))return res.status(429).json({error:"SEO_LOCAL_QUOTA"});
     try {
-      const accessToken = await googleAccessToken();
-      const headers = { Authorization: `Bearer ${accessToken}` };
-      const [sitesResponse, accountsResponse] = await Promise.all([
-        fetch("https://www.googleapis.com/webmasters/v3/sites", { headers }),
-        fetch("https://analyticsadmin.googleapis.com/v1beta/accountSummaries", { headers })
-      ]);
-      const sites = sitesResponse.ok ? await sitesResponse.json() : { siteEntry: [] };
-      const accounts = accountsResponse.ok ? await accountsResponse.json() : { accountSummaries: [] };
+      const token=await marketingGoogleAccessToken(db,env);
+      const sites=await providerJson(fetch,"https://www.googleapis.com/webmasters/v3/sites",token);
+      if(!sites||typeof sites!=="object"||Array.isArray(sites)||sites.siteEntry!==undefined&&!Array.isArray(sites.siteEntry))throw new Error("SEO_PROVIDER_INVALID_RESPONSE");
+      const accounts=[];let pageToken="";
+      for(let page=0;page<20;page++){
+        const query=new URLSearchParams({pageSize:"200",...(pageToken?{pageToken}:{})});
+        const data=await providerJson(fetch,"https://analyticsadmin.googleapis.com/v1beta/accountSummaries?"+query,token);
+        if(!data||typeof data!=="object"||Array.isArray(data)||data.accountSummaries!==undefined&&!Array.isArray(data.accountSummaries))throw new Error("SEO_PROVIDER_INVALID_RESPONSE");
+        accounts.push(...(data.accountSummaries||[]));
+        pageToken=data.nextPageToken||"";
+        if(!pageToken)break;
+      }
+      if(pageToken)throw new Error("SEO_RESOURCE_PAGE_LIMIT");
       db.prepare("UPDATE website_integration_settings SET last_sync_at=CURRENT_TIMESTAMP,last_error=NULL WHERE provider='GOOGLE_OAUTH'").run();
-      res.json({ search_console_sites: sites.siteEntry || [], analytics_accounts: accounts.accountSummaries || [], live_data: true });
-    } catch (error) { res.status(502).json({ error: clean(error.message || "GOOGLE_RESOURCE_SYNC_FAILED", 120) }); }
+      res.json({search_console_sites:sites.siteEntry||[],analytics_accounts:accounts,live_data:true});
+    }catch(error){
+      const code=/^(?:SEO_|GOOGLE_OAUTH_)[A-Z0-9_]+$/.test(error.message||"")?error.message:"GOOGLE_RESOURCE_SYNC_FAILED";
+      db.prepare("UPDATE website_integration_settings SET last_error=? WHERE provider='GOOGLE_OAUTH'").run(code);
+      res.status(error.status===429?429:502).json({error:code});
+    }
   });
   app.delete("/api/marketing/integrations/:provider", auth, requireSuperadmin, (req, res) => {
     const provider = clean(req.params.provider, 40).toUpperCase();

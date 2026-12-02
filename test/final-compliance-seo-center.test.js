@@ -84,7 +84,7 @@ test("scoped settings save preserves other pages, deduplicates, validates, detec
   assert.equal((await request("/api/seo/settings",{method:"PATCH",body:{scope:"page",revision:page.data.revision,page_key:"unknown",en:[],hu:[]}})).status,404);
 });
 test("SEO asset delivery and PWA shell include the same versioned module",async()=>{
-  for(const asset of ["/seo-center.js","/seo-center.css","/seo-pages.js"]){
+  for(const asset of ["/seo-center.js","/seo-center.css","/seo-pages.js","/seo-measurements.js"]){
     const res=await fetch(origin+asset);assert.equal(res.status,200);assert.match(res.headers.get("cache-control"),/no-cache/);await res.text();
   }
   const html=await(await fetch(origin+"/")).text(),sw=await(await fetch(origin+"/service-worker.js")).text();
@@ -512,4 +512,164 @@ test("CMS headings and internal links use native content, removed URLs remain re
   const entries=(await request("/api/seo/pages")).data.items;
   const brand=entries.find(p=>p.kind==="brand"&&p.label==="SEO Collision Brand"),piano=entries.find(p=>p.key==="piano--"+collision.data.id);
   assert.ok(brand&&piano);assert.notEqual(brand.routes.en,piano.routes.en);assert.notEqual(brand.routes.hu,piano.routes.hu);
+});
+
+
+test("provider reports enforce actual ERP roles, missing configuration and safe input validation",async()=>{
+  for(const url of ["/api/seo/integrations","/api/seo/search-performance","/api/seo/indexing"]){
+    for(const [auth,status] of [[null,401],[worker,403],[manager,403]])assert.equal((await request(url,{auth})).status,status);
+    assert.equal((await request(url)).status,200);
+  }
+  const empty=await request("/api/seo/search-performance?provider=SEARCH_CONSOLE");
+  assert.equal(empty.data.status,"BLOCKED_EXTERNAL_CONFIGURATION");assert.equal(empty.data.measurement,null);
+  assert.equal((await request("/api/seo/search-performance?end=bad")).status,400);
+  assert.equal((await request("/api/seo/search-performance?dimension=bad")).status,400);
+  assert.equal((await request("/api/seo/search-performance?provider=CLARITY&days=4")).status,400);
+  assert.equal((await request("/api/seo/integrations/sync",{method:"POST",body:{provider:"GA4"}})).status,409);
+  assert.equal((await request("/api/seo/indexing/inspect",{method:"POST",body:{page_key:"unknown",language:"en"}})).status,404);
+  assert.equal((await request("/api/marketing/integrations/GOOGLE_OAUTH",{auth:admin,method:"PUT",body:{config:{client_id:"fixture.apps.googleusercontent.com"},secret:"fixture-secret"}})).status,403);
+});
+
+test("real ERP endpoints with isolated external HTTP fixtures: Google reports, Clarity, resources and inspection",{timeout:30000},async()=>{
+  const {createIntegrationCipher,marketingGoogleAccessToken}=require("../server/system-integrations");
+  const cipher=createIntegrationCipher(env);
+  const credentials={config:{client_id:"seo-fixture.apps.googleusercontent.com"},secret:"oauth-fixture-secret"};
+  const oauth=await request("/api/marketing/integrations/GOOGLE_OAUTH",{auth:superadmin,method:"PUT",body:credentials});
+  assert.equal(oauth.status,200,JSON.stringify(oauth.data));assert.equal(JSON.stringify(oauth.data).includes(credentials.secret),false);
+  for(const [provider,body] of [["SEARCH_CONSOLE",{config:{property_url:"sc-domain:website.example.test"}}],["GA4",{config:{measurement_id:"G-FIXTURE123",property_id:"123456789"},secrets:{api_secret:"fixture-mp-secret"}}],["CLARITY",{config:{project_id:"fixture123"},secrets:{export_token:"clarity-fixture-token"}}]]){
+    const res=await request("/api/marketing/integrations/"+provider,{auth:superadmin,method:"PUT",body});assert.equal(res.status,200,JSON.stringify(res.data));
+    assert.equal(JSON.stringify(res.data).includes("clarity-fixture-token"),false);
+  }
+  assert.equal((await request("/api/system-integrations/CLARITY/secret",{auth:superadmin})).status,404);
+  const clarity=db.prepare("SELECT encrypted_secret FROM system_integration_secrets WHERE provider='CLARITY'").get();
+  assert.ok(clarity.encrypted_secret&&!clarity.encrypted_secret.includes("clarity-fixture-token"));
+  db.prepare("UPDATE website_integration_settings SET status='CONNECTED',encrypted_secret=? WHERE provider='GOOGLE_OAUTH'").run(cipher.encrypt(JSON.stringify({client_secret:credentials.secret,tokens:{access_token:"fixture-old-access",refresh_token:"fixture-refresh",expires_at:Date.now()-1,scope:"https://www.googleapis.com/auth/webmasters.readonly https://www.googleapis.com/auth/analytics.readonly"}})));
+  const realFetch=global.fetch,calls=[];let failGsc=false,failResources=false,failClarity=false,emptyGsc=false,sitemapReady=false;
+  const gaNames=["sessions","totalUsers","engagedSessions","engagementRate"];
+  global.fetch=async(url,init={})=>{
+    const u=new URL(String(url));if(u.hostname==="127.0.0.1"||u.hostname==="localhost")return realFetch(url,init);
+    const body=typeof init.body==="string"?JSON.parse(init.body):null;
+    calls.push({url:u.href,body,method:init.method,headers:init.headers});
+    if(u.hostname==="oauth2.googleapis.com")return Response.json({access_token:"fixture-access",expires_in:3600,token_type:"Bearer"});
+    if(u.pathname.endsWith("/sites"))return Response.json({siteEntry:[{siteUrl:"sc-domain:website.example.test",permissionLevel:"siteOwner"}]});
+    if(u.hostname==="analyticsadmin.googleapis.com"){
+      if(failResources)return Response.json({error:{message:"secret-like rejected payload"}},{status:403});
+      if(!u.searchParams.get("pageToken"))return Response.json({accountSummaries:[{displayName:"First account",propertySummaries:[{property:"properties/123456789",displayName:"Fixture"}]}],nextPageToken:"second"});
+      return Response.json({accountSummaries:[{displayName:"Second account",propertySummaries:[]}]});
+    }
+    if(u.pathname.endsWith("/searchAnalytics/query")){
+      assert.equal(init.headers.Authorization,"Bearer fixture-access");assert.equal(body.type,"web");assert.equal(body.dataState,"final");
+      if(failGsc)return Response.json({error:{message:"fixture private details"}},{status:429});
+      if(emptyGsc)return Response.json({});
+      const totals={clicks:11,impressions:110,ctr:.1,position:5};
+      return Response.json({responseAggregationType:"byProperty",rows:body.dimensions?[{keys:[body.dimensions[0]==="date"?body.startDate:"fixture query"],clicks:2,impressions:20,ctr:.1,position:6}]:[totals]});
+    }
+    if(u.hostname==="analyticsdata.googleapis.com"){
+      assert.equal(u.pathname,"/v1beta/properties/123456789:runReport");assert.equal(body.dimensionFilter.filter.stringFilter.value,"Organic Search");
+      return Response.json({metricHeaders:gaNames.map(name=>({name})),metadata:{timeZone:"America/New_York"},rows:[{...(body.dimensions?{dimensionValues:[{value:body.dateRanges[0].startDate.replaceAll("-","")}]}:{}),metricValues:["30","25","21",".7"].map(value=>({value}))}]});
+    }
+    if(u.hostname==="www.clarity.ms"){
+      assert.equal(init.headers.Authorization,"Bearer clarity-fixture-token");assert.equal(u.searchParams.get("numOfDays"),"3");
+      if(failClarity)return Response.json({}, {status:403});
+      return Response.json([{metricName:"Traffic",information:[{totalSessionCount:"25",totalBotSessionCount:"2",distantUserCount:"19",PagesPerSessionPercentage:"2.5",ReferrerUrl:"https://private.example/?email=private"}]}]);
+    }
+    if(u.hostname==="searchconsole.googleapis.com"){
+      assert.equal(body.siteUrl,"sc-domain:website.example.test");assert.equal(body.inspectionUrl,"https://website.example.test/");assert.equal(body.languageCode,"en-US");
+      return Response.json({inspectionResult:{indexStatusResult:{verdict:"PASS",coverageState:"Submitted and indexed",indexingState:"INDEXING_ALLOWED",googleCanonical:body.inspectionUrl,userCanonical:body.inspectionUrl,lastCrawlTime:"2026-11-29T00:00:00Z"}}});
+    }
+    if(u.hostname==="website.example.test"&&u.pathname==="/sitemap.xml")return new Response(sitemapReady?'<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"></urlset>':"Not available",{status:sitemapReady?200:404,headers:{"Content-Type":"application/xml"}});
+    if(u.hostname==="www.googleapis.com"&&init.method==="PUT"&&u.pathname.includes("/sitemaps/"))return new Response(null,{status:204});
+    if(u.pathname.endsWith("/sitemaps"))return Response.json({sitemap:[{path:"https://website.example.test/sitemap.xml",errors:0,warnings:0,lastSubmitted:"2026-11-25T00:00:00Z"}]});
+    throw Error("Unexpected fixture external call "+u.origin+u.pathname);
+  };
+  try{
+    const tokens=await Promise.all([marketingGoogleAccessToken(db,env),marketingGoogleAccessToken(db,env)]);
+    assert.deepEqual(tokens,["fixture-access","fixture-access"]);assert.equal(calls.filter(c=>c.url.includes("oauth2.googleapis.com")).length,1);
+    const config=(await request("/api/seo/integrations")).data;assert.ok(config.items.every(i=>i.status==="READY"));assert.ok(!JSON.stringify(config).includes("fixture-access"));assert.ok(!JSON.stringify(config).includes("clarity-fixture-token"));
+    const resources=await request("/api/marketing/google/resources");assert.equal(resources.status,200);assert.equal(resources.data.analytics_accounts.length,2);
+    const beforeSync=db.prepare("SELECT last_sync_at FROM website_integration_settings WHERE provider='GOOGLE_OAUTH'").get().last_sync_at;
+    failResources=true;
+    const badResources=await request("/api/marketing/google/resources");assert.equal(badResources.status,502);assert.equal(badResources.data.error,"SEO_PROVIDER_FORBIDDEN");
+    const oauthRow=db.prepare("SELECT last_sync_at,last_error FROM website_integration_settings WHERE provider='GOOGLE_OAUTH'").get();
+    assert.equal(oauthRow.last_sync_at,beforeSync);assert.equal(oauthRow.last_error,"SEO_PROVIDER_FORBIDDEN");
+    const body={provider:"SEARCH_CONSOLE",dimension:"date"};
+    const gsc=await request("/api/seo/integrations/sync",{method:"POST",body});
+    assert.equal(gsc.status,200,JSON.stringify(gsc.data));assert.equal(gsc.data.measurement.result.totals.clicks,11);assert.equal(gsc.data.measurement.result.rows[0].clicks,2);assert.equal(gsc.data.measurement.result.coverage,"PROVIDER_TOP_ROWS_NOT_EXHAUSTIVE");
+    const cached=await request("/api/seo/search-performance?provider=SEARCH_CONSOLE");assert.equal(cached.data.measurement.id,gsc.data.measurement.id);
+    assert.equal((await request("/api/seo/integrations/sync",{method:"POST",body})).status,429);
+    db.prepare("UPDATE seo_sync_history SET started_at='2025-01-01T00:00:00.000Z' WHERE provider='SEARCH_CONSOLE'").run();
+    failGsc=true;
+    const failed=await request("/api/seo/integrations/sync",{method:"POST",body});assert.equal(failed.status,429);assert.equal(failed.data.error,"SEO_PROVIDER_QUOTA");
+    const stale=await request("/api/seo/search-performance?provider=SEARCH_CONSOLE");assert.equal(stale.data.status,"ERROR");assert.equal(stale.data.historical_only,true);assert.equal(stale.data.measurement.id,gsc.data.measurement.id);
+    assert.equal((await request("/api/seo/overview")).data.measurements.clicks,null);
+    failGsc=false;emptyGsc=true;
+    const noRows=await request("/api/seo/integrations/sync",{method:"POST",body:{provider:"SEARCH_CONSOLE",dimension:"query",query:"not measured"}});
+    assert.equal(noRows.status,200);assert.equal(noRows.data.measurement.result.totals,null);
+    emptyGsc=false;
+    const ga=await request("/api/seo/integrations/sync",{method:"POST",body:{provider:"GA4"}});assert.equal(ga.status,200,JSON.stringify(ga.data));assert.equal(ga.data.measurement.result.totals.sessions,30);assert.equal(ga.data.measurement.result.totals.engagementRate,.7);
+    const cl=await request("/api/seo/integrations/sync",{method:"POST",body:{provider:"CLARITY",days:3}});
+    assert.equal(cl.status,200,JSON.stringify(cl.data));assert.equal(cl.data.measurement.result.window_hours,72);assert.equal(cl.data.measurement.result.metrics[0].values[0].totalSessionCount,25);assert.ok(!JSON.stringify(cl.data).includes("private.example"));
+    const ix=await request("/api/seo/indexing/inspect",{method:"POST",body:{page_key:"home",language:"en",url:"https://evil.example/"}});
+    assert.equal(ix.status,200,JSON.stringify(ix.data));assert.equal(ix.data.measurement.result.scope,"GOOGLE_KNOWN_VERSION_NOT_LIVE_TEST");
+    const sm=await request("/api/seo/indexing/sitemaps/sync",{method:"POST",body:{}});assert.equal(sm.status,200);assert.equal(sm.data.measurement.result.items[0].errors,0);
+    const submission="/api/seo/indexing/sitemaps/submit";
+    assert.equal((await request(submission,{auth:admin,method:"POST",body:{confirm:true}})).status,403);
+    assert.equal((await request(submission,{auth:superadmin,method:"POST",body:{}})).status,400);
+    assert.equal((await request(submission,{auth:superadmin,method:"POST",body:{confirm:true}})).data.error,"SEO_SITEMAP_WRITE_SCOPE_REQUIRED");
+    const readonly=await request("/api/marketing/google/connect",{auth:superadmin,method:"POST",body:{}});assert.equal(readonly.status,200);assert.ok(new URL(readonly.data.authorization_url).searchParams.get("scope").includes("webmasters.readonly"));
+    const write=await request("/api/marketing/google/connect",{auth:superadmin,method:"POST",body:{sitemap_write:true}});assert.equal(write.status,200);assert.ok(new URL(write.data.authorization_url).searchParams.get("scope").split(" ").includes("https://www.googleapis.com/auth/webmasters"));
+    const oauthSaved=db.prepare("SELECT encrypted_secret FROM website_integration_settings WHERE provider='GOOGLE_OAUTH'").get();
+    const upgraded=JSON.parse(cipher.decrypt(oauthSaved.encrypted_secret));upgraded.tokens.scope="https://www.googleapis.com/auth/webmasters https://www.googleapis.com/auth/analytics.readonly";
+    db.prepare("UPDATE website_integration_settings SET encrypted_secret=? WHERE provider='GOOGLE_OAUTH'").run(cipher.encrypt(JSON.stringify(upgraded)));
+    const notReady=await request(submission,{auth:superadmin,method:"POST",body:{confirm:true}});assert.equal(notReady.status,409);assert.equal(notReady.data.error,"SEO_SITEMAP_NOT_READY");
+    db.prepare("UPDATE seo_sync_history SET started_at='2025-01-01T00:00:00.000Z' WHERE operation='SUBMIT_SITEMAP'").run();sitemapReady=true;
+    const submitted=await request(submission,{auth:superadmin,method:"POST",body:{confirm:true,url:"https://evil.example/sitemap.xml"}});assert.equal(submitted.status,200,JSON.stringify(submitted.data));assert.equal(submitted.data.measurement.result.submitted_url,"https://website.example.test/sitemap.xml");
+    const index=await request("/api/seo/indexing");assert.equal(index.data.checked_urls,1);assert.equal(index.data.verdict_pass,1);assert.equal(index.data.status,"MEASURED");assert.equal(index.data.items.find(i=>i.page_key==="home"&&i.language==="en").observation.verdict,"PASS");
+    assert.equal((await request("/api/seo/overview")).data.measurements.indexed_urls,null);
+    const attemptCount=calls.length;
+    db.prepare("UPDATE system_integration_health SET enabled=0 WHERE provider='CLARITY'").run();
+    assert.equal((await request("/api/seo/integrations/sync",{method:"POST",body:{provider:"CLARITY",days:3}})).status,409);
+    assert.equal(calls.length,attemptCount);
+    const disabled=await request("/api/seo/search-performance?provider=CLARITY&days=3");assert.equal(disabled.data.status,"DISABLED");assert.equal(disabled.data.historical_only,true);
+    db.prepare("UPDATE system_integration_health SET enabled=1 WHERE provider='CLARITY'").run();
+    for(let i=0;i<9;i++)db.prepare("INSERT INTO seo_sync_history(id,provider,resource,operation,report_key,started_at,status) VALUES(?, 'CLARITY','fixture123','REPORT',?,?,'ERROR')").run("quota-fixture-"+i,"fixture-"+i,new Date().toISOString());
+    assert.equal((await request("/api/seo/integrations/sync",{method:"POST",body:{provider:"CLARITY",days:1}})).status,429);
+    assert.ok(db.prepare("SELECT COUNT(*) n FROM seo_provider_reports").get().n>=6);
+    assert.equal(db.pragma("integrity_check",{simple:true}),"ok");
+    assert.ok(!JSON.stringify(db.prepare("SELECT * FROM seo_sync_history").all()).includes("fixture private details"));
+    const previousClarity=(await request("/api/marketing/integrations")).data.find(r=>r.provider==="CLARITY");assert.equal(previousClarity.has_secret,true);
+    const changeProject=await request("/api/marketing/integrations/CLARITY",{auth:superadmin,method:"PUT",body:{config:{project_id:"newproject123"}}});assert.equal(changeProject.status,200);assert.equal(changeProject.data.has_secret,false);
+    assert.equal((await request("/api/seo/search-performance?provider=CLARITY&days=3")).data.measurement,null);
+    await request("/api/marketing/integrations/CLARITY",{auth:superadmin,method:"PUT",body:{config:{project_id:"fixture123"},secrets:{export_token:"clarity-fixture-token"}}});
+  }finally{global.fetch=realFetch;}
+});
+
+test("actual Chrome SEO search, indexing and integrations screens render saved measurement data",{timeout:60000},async()=>{
+  await browserRun(async({send,evaluate,wait,errors})=>{
+    await send("Page.addScriptToEvaluateOnNewDocument",{source:"if(location.origin==="+JSON.stringify(origin)+"){sessionStorage.setItem('kh_token',"+JSON.stringify(superadmin)+");localStorage.setItem('kh_language','en');}"});
+    await send("Emulation.setDeviceMetricsOverride",{width:1440,height:900,deviceScaleFactor:1,mobile:false});
+    await send("Page.navigate",{url:origin+"/#seo"});await wait("!!document.querySelector('.seo-metric')","overview");
+    await evaluate("document.querySelector('[data-seo-tab=search]').click()");
+    await wait("!!document.querySelector('#seoMeasureResults .seo-measure-table')","saved GSC data");
+    assert.ok(await evaluate("document.querySelector('#seoMeasureResults').innerText.includes('Historical measurement only')"));
+    await evaluate("(()=>{const p=document.querySelector('#seoMeasureForm [name=provider]');p.value='GA4';p.dispatchEvent(new Event('change',{bubbles:true}));return true})()");
+    await wait("document.querySelector('#seoMeasureResults')?.innerText.includes('Organic sessions')","GA4 report");
+    assert.ok(await evaluate("document.querySelector('#seoMeasureResults').innerText.includes('30')"));
+    await evaluate("(()=>{const p=document.querySelector('#seoMeasureForm [name=provider]');p.value='CLARITY';p.dispatchEvent(new Event('change',{bubbles:true}));return true})()");
+    await wait("document.querySelector('#seoMeasureResults')?.innerText.includes('Rolling hours')","Clarity report");
+    await evaluate("document.querySelector('[data-seo-tab=indexing]').click()");
+    await wait("!!document.querySelector('#seoInspectUrl')","indexing screen");
+    assert.ok(await evaluate("document.querySelector('#seoContent').innerText.includes('Submitted and indexed')"));
+    const evidence=process.env.SEO_BROWSER_EVIDENCE;
+    for(const [width,height] of [[1440,900],[1024,768],[768,1024],[390,844],[320,720]]){
+      await send("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});await sleep(100);
+      assert.ok(await evaluate("(()=>{const e=document.querySelector('.seo-layout');return e&&e.scrollWidth<=e.clientWidth+2})()"),"indexing layout overflow "+width);
+      if(evidence&&(width===1440||width===390)){const snap=await send("Page.captureScreenshot",{format:"png"});fs.writeFileSync(path.join(evidence,"seo-indexing-"+width+".png"),Buffer.from(snap.data,"base64"));}
+    }
+    await evaluate("document.querySelector('[data-seo-tab=integrations]').click()");
+    await wait("!!document.querySelector('#seoOAuthForm')","OAuth management screen");
+    assert.equal(await evaluate("document.querySelector('#seoOAuthForm input[name=secret]').value"),"");
+    assert.ok(!await evaluate("document.querySelector('#seoContent').innerText.includes('clarity-fixture-token')"));
+    assert.deepEqual(errors,[]);
+  });
 });

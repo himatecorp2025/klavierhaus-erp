@@ -1086,7 +1086,7 @@ const V6_SYSTEM_INTEGRATION_NAMES={
 function v6IntegrationConfigFields(row,payload){
   const c=row.config||{},disabled=!payload.enabled||!row.enabled||!payload.can_edit?"disabled":"";
   if(row.provider==="GOOGLE_CALENDAR")return `<label class="field"><span>${tr("Calendar ID","Naptár-azonosító")}</span><input value="${esc(c.calendar_id||"")}" disabled></label><label class="field"><span>${tr("Central email","Központi e-mail")}</span><input value="${esc(c.central_email||"")}" disabled></label>`;
-  if(row.provider==="GA4")return `<label class="field full"><span>Measurement ID</span><input data-integration-config="measurement_id" ${disabled} value="${esc(c.measurement_id||"")}" placeholder="G-XXXXXXXX"></label>`;
+  if(row.provider==="GA4")return `<label class="field"><span>Measurement ID</span><input data-integration-config="measurement_id" ${disabled} value="${esc(c.measurement_id||"")}" placeholder="G-XXXXXXXX"></label><label class="field"><span>GA4 Property ID</span><input data-integration-config="property_id" inputmode="numeric" ${disabled} value="${esc(c.property_id||"")}" placeholder="123456789"></label>`;
   if(row.provider==="CLARITY")return `<label class="field full"><span>Project ID</span><input data-integration-config="project_id" ${disabled} value="${esc(c.project_id||"")}"></label>`;
   if(row.provider==="SEARCH_CONSOLE")return `<label class="field full"><span>${tr("Property URL","Tulajdon URL")}</span><input data-integration-config="property_url" ${disabled} value="${esc(c.property_url||"")}" placeholder="sc-domain:example.com"></label>`;
   if(row.provider==="RESEND")return `<label class="field"><span>From</span><input data-integration-config="from_email" ${disabled} value="${esc(c.from_email||"")}"></label><label class="field"><span>Reply-to</span><input data-integration-config="reply_to" ${disabled} value="${esc(c.reply_to||"")}"></label>`;
@@ -1096,6 +1096,7 @@ function v6IntegrationConfigFields(row,payload){
 function v6IntegrationSecretFields(row,payload){
   const disabled=!payload.enabled||!row.enabled||!payload.can_edit?"disabled":"";
   if(row.provider==="GA4")return `<label class="field full"><span>API secret</span><input type="password" autocomplete="new-password" data-integration-secret="api_secret" ${disabled} placeholder="${esc(row.secret_hint||"")}"></label>`;
+  if(row.provider==="CLARITY")return `<label class="field full"><span>Clarity Data Export token</span><input type="password" autocomplete="new-password" data-integration-secret="export_token" ${disabled} placeholder="${esc(row.secret_hint||"")}"></label>`;
   if(row.provider==="RESEND")return `<label class="field full"><span>API key</span><input type="password" autocomplete="new-password" data-integration-secret="api_key" ${disabled} placeholder="${esc(row.secret_hint||"")}"></label>`;
   if(row.provider==="STRIPE")return `<label class="field"><span>Secret key</span><input type="password" autocomplete="new-password" data-integration-secret="secret_key" ${disabled} placeholder="${esc(row.secret_hint||"sk_test_••••")}"></label><label class="field"><span>Webhook secret</span><input type="password" autocomplete="new-password" data-integration-secret="webhook_secret" ${disabled} placeholder="whsec_••••"></label>`;
   return "";

@@ -8,8 +8,8 @@ const seoCenterTabs = [
   ["pages","Page SEO","Oldaloptimalizálás"],
   ["research","Keyword Research","Kulcsszókutatás",7],
   ["competitors","Competitors","Versenytársak",8],
-  ["search","Search Performance","Keresési teljesítmény",6],
-  ["indexing","Indexing","Indexelés",6],
+  ["search","Search Performance","Keresési teljesítmény"],
+  ["indexing","Indexing","Indexelés"],
   ["audit","Technical Audit","Technikai audit",9],
   ["performance","Performance","Teljesítmény",10],
   ["alerts","Alerts","Hibajelzések",10],
@@ -31,6 +31,7 @@ function seoCanAccess() {
 function seoResetSession() {
   seoCenterState.render++;
   seoPageReset();
+  seoMeasurementReset();
   Object.assign(seoCenterState,{section:"overview",page:"home",owner:null,token:null,draft:null,saving:false});
 }
 function seoKeywordDraftDirty() {
@@ -77,12 +78,13 @@ function seoOverviewMarkup(data) {
     seoMetric(seoText("Published artists","Publikált művészek"),counts.published_artists)
   ].join("")+'</div><p class="seo-help">'+seoText("Keyword publication: ","Kulcsszó-publikálás: ")+(config.enabled?seoText("Enabled","Engedélyezett"):seoText("Disabled","Kikapcsolt"))+' · '+(config.source==="SAVED"?seoText("Saved settings","Mentett beállítások"):seoText("Bundled defaults","Alapértelmezett adatok"))+' · '+seoDate(config.updated_at)+'</p></section>'+
   '<section class="seo-section"><h2>'+seoText("Search and audit measurements","Keresési és auditmérések")+'</h2><div class="seo-metrics">'+[
-    seoMetric("SEO Health Score",metrics.seo_health_score,seoStatus(metrics.status)),
-    seoMetric(seoText("Indexed URLs","Indexelt URL-ek"),metrics.indexed_urls,seoStatus(metrics.status)),
+    seoMetric("SEO Health Score",metrics.seo_health_score,seoStatus("NOT_MEASURED")),
+    seoMetric(seoText("Google PASS (inspected sample)","Google PASS (ellenőrzött minta)"),data.provider_observations?.indexing?.checked_urls?data.provider_observations.indexing.verdict_pass:null,seoText("Inspected URLs: ","Ellenőrzött URL-ek: ")+esc(data.provider_observations?.indexing?.checked_urls||0)),
     seoMetric(seoText("Clicks","Kattintások"),metrics.clicks,seoStatus(metrics.status)),
     seoMetric(seoText("Impressions","Megjelenések"),metrics.impressions,seoStatus(metrics.status)),
-    seoMetric("CTR",metrics.ctr,seoStatus(metrics.status)),
-    seoMetric(seoText("Average position","Átlagos pozíció"),metrics.average_position,seoStatus(metrics.status))
+    seoMetric("CTR",metrics.ctr==null?null:seoMeasurePercent(metrics.ctr),seoStatus(metrics.status)),
+    seoMetric(seoText("Average position","Átlagos pozíció"),metrics.average_position==null?null:seoMeasureNumber(metrics.average_position,2),seoStatus(metrics.status)),
+    seoMetric(seoText("GA4 organic sessions","GA4 organikus munkamenetek"),data.provider_observations?.analytics?.status==="MEASURED"?data.provider_observations.analytics.measurement?.result?.totals?.sessions:null,seoMeasureStatus(data.provider_observations?.analytics?.status||"NOT_MEASURED"))
   ].join("")+'</div></section><section class="seo-section"><h2>'+seoText("Integrations","Integrációk")+'</h2>'+seoIntegrationMarkup(data.integrations||[])+'</section>';
 }
 function seoPendingMarkup(tab) {
@@ -178,7 +180,10 @@ async function renderSeoCenter() {
   }));
   try{
     if(tab[3]){host.innerHTML=seoPendingMarkup(tab);return;}
-    if(tab[0]==="overview"||tab[0]==="integrations"){
+    if(tab[0]==="search"){await seoRenderSearch(host,valid);return;}
+    if(tab[0]==="indexing"){await seoRenderIndexing(host,valid);return;}
+    if(tab[0]==="integrations"){await seoRenderIntegrations(host,valid);return;}
+    if(tab[0]==="overview"){
       const data=await api("/api/seo/overview",{memoryCacheMs:0});if(!valid())return;
       host.innerHTML=tab[0]==="overview"?seoOverviewMarkup(data):'<section class="seo-section"><h2>'+seoText("Integration status","Integrációs állapot")+'</h2><p class="seo-help">'+seoText("Stored configuration and connection status. Live Google measurement synchronization is a separate development round.","Tárolt konfigurációs és csatlakozási állapot. Az élő Google-mérési adatszinkron külön fejlesztési kör.")+'</p>'+seoIntegrationMarkup(data.integrations||[])+'<div class="seo-actions"><button class="secondary-button" data-nav="system_integrations">'+seoText("Open system integrations","Rendszerintegrációk megnyitása")+'</button></div></section>';
     }else{
