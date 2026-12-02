@@ -116,3 +116,27 @@
 .seo-research-detail .seo-research-monthly{min-width:0}
 .seo-research-detail .seo-research-bar{grid-template-columns:64px minmax(30px,1fr) minmax(58px,auto);font-size:13px}
 .seo-research-detail .seo-measure-table{min-width:0}
+
+/* Round 08 public competitor samples */
+#seoCompRegistryForm,#seoCompRunForm{display:grid;gap:12px;min-width:0}
+#seoCompSelected,#seoCompHistory,#seoCompResults{width:100%;max-width:100%;min-width:0}
+.seo-comp-keywords{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:8px;max-height:300px;overflow:auto;padding:8px;border:1px solid var(--line);border-radius:8px;min-width:0}
+.seo-comp-keywords .seo-checkbox{align-items:flex-start;min-width:0;padding:7px;overflow-wrap:anywhere}
+.seo-comp-keywords small{display:block;color:var(--muted);font-size:11px}
+.seo-comp-sites{display:grid;gap:14px;min-width:0}
+.seo-comp-sites>details,.seo-comp-page{min-width:0;max-width:100%;overflow-wrap:anywhere}
+.seo-comp-page{margin:8px 0;padding:8px;border:1px solid var(--line);border-radius:6px}
+.seo-comp-sites summary{cursor:pointer;line-height:1.5}
+#seoCompResults .seo-measure-table{min-width:650px}
+#seoCompResults .seo-measure-table td{max-width:260px;overflow-wrap:anywhere}
+
+#seoCompEvidenceForm{display:grid;gap:12px;margin:12px 0;min-width:0}
+#seoCompEvidenceHistory,#seoCompEvidenceResult{width:100%;min-width:0;max-width:100%}
+#seoCompEvidence summary{cursor:pointer}
+#seoCompEvidenceColumns{overflow-wrap:anywhere}
+#seoCompResults #seoCompTechnical .seo-measure-table{min-width:0;table-layout:fixed}
+#seoCompTechnical .seo-measure-table th:first-child{width:42%}
+@media(max-width:600px){
+ #seoCompResults #seoCompTechnical .seo-measure-table{font-size:11px}
+ #seoCompTechnical .seo-measure-table td,#seoCompTechnical .seo-measure-table th{padding:7px 5px;overflow-wrap:anywhere}
+}

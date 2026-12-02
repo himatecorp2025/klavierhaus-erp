@@ -7,7 +7,7 @@ const seoCenterTabs = [
   ["keywords","Keywords","Kulcsszavak"],
   ["pages","Page SEO","Oldaloptimalizálás"],
   ["research","Keyword Research","Kulcsszókutatás"],
-  ["competitors","Competitors","Versenytársak",8],
+  ["competitors","Competitors","Versenytársak"],
   ["search","Search Performance","Keresési teljesítmény"],
   ["indexing","Indexing","Indexelés"],
   ["audit","Technical Audit","Technikai audit",9],
@@ -33,6 +33,7 @@ function seoResetSession() {
   seoPageReset();
   seoMeasurementReset();
   seoResearchReset();
+  seoCompetitorReset();
   Object.assign(seoCenterState,{section:"overview",page:"home",owner:null,token:null,draft:null,saving:false});
 }
 function seoKeywordDraftDirty() {
@@ -181,6 +182,7 @@ async function renderSeoCenter() {
   }));
   try{
     if(tab[3]){host.innerHTML=seoPendingMarkup(tab);return;}
+    if(tab[0]==="competitors"){await seoRenderCompetitors(host,valid);return;}
     if(tab[0]==="research"){await seoRenderResearch(host,valid);return;}
     if(tab[0]==="search"){await seoRenderSearch(host,valid);return;}
     if(tab[0]==="indexing"){await seoRenderIndexing(host,valid);return;}

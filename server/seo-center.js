@@ -9,6 +9,7 @@ const { createKeywordStore, registerKeywordRoutes } = require("./seo-keywords");
 const {pageEntries}=require("./seo-page-registry");
 const {registerSeoMeasurementRoutes}=require("./seo-measurements");
 const {registerKeywordResearchRoutes}=require("./seo-keyword-research");
+const {registerCompetitorRoutes}=require("./seo-competitors");
 
 const KEY = "website_seo_settings";
 const ROUTES_KEY = "website_page_route_settings";
@@ -26,6 +27,7 @@ function registerSeoCenter({ app, db, auth, permit, requireSuperadmin, audit, en
   keywordStore.sync();
   registerKeywordRoutes({app,auth,admin,noStore,audit,store:keywordStore});
   registerKeywordResearchRoutes({app,db,store:keywordStore,auth,admin,requireSuperadmin,noStore,audit,env});
+  registerCompetitorRoutes({app,db,store:keywordStore,auth,admin,noStore,audit,env,websiteBaseUrl});
   const measurementService=registerSeoMeasurementRoutes({app,db,auth,admin,requireSuperadmin,noStore,audit,env,websiteBaseUrl});
   const read = () => {
     const row = db.prepare("SELECT setting_value,updated_at,updated_by FROM app_settings WHERE setting_key=?").get(KEY);

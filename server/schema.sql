@@ -1872,3 +1872,46 @@ CREATE TABLE IF NOT EXISTS seo_keyword_geo_targets (
   target_type TEXT NOT NULL,
   verified_at TEXT NOT NULL
 );
+
+-- Competitor registry and immutable, bounded public-page observations.
+CREATE TABLE IF NOT EXISTS seo_competitors (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  origin TEXT NOT NULL UNIQUE,
+  host_key TEXT NOT NULL UNIQUE,
+  notes TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL CHECK(status IN ('ACTIVE','ARCHIVED')),
+  permission_reviewed_at TEXT NOT NULL,
+  permission_reviewed_by TEXT,
+  revision TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS seo_competitor_snapshots (
+  id TEXT PRIMARY KEY,
+  competitor_id TEXT NOT NULL REFERENCES seo_competitors(id) ON DELETE CASCADE,
+  request_json TEXT NOT NULL,
+  result_json TEXT,
+  status TEXT NOT NULL CHECK(status IN ('RUNNING','SUCCESS','PARTIAL','ERROR')),
+  error_code TEXT,
+  started_at TEXT NOT NULL,
+  finished_at TEXT,
+  created_by TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_seo_competitor_snapshots_history ON seo_competitor_snapshots(competitor_id,started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_seo_competitor_snapshots_status ON seo_competitor_snapshots(status,started_at);
+
+CREATE TABLE IF NOT EXISTS seo_competitor_external_reports (
+  id TEXT PRIMARY KEY,
+  competitor_id TEXT NOT NULL REFERENCES seo_competitors(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK(kind IN ('SERP','BACKLINKS','LAB_PERFORMANCE')),
+  digest TEXT NOT NULL,
+  source_name TEXT NOT NULL,
+  source_reference TEXT NOT NULL,
+  observed_date TEXT NOT NULL,
+  result_json TEXT NOT NULL,
+  created_by TEXT,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(competitor_id,digest)
+);
+CREATE INDEX IF NOT EXISTS idx_seo_competitor_external_history ON seo_competitor_external_reports(competitor_id,observed_date DESC);

@@ -84,7 +84,7 @@ test("scoped settings save preserves other pages, deduplicates, validates, detec
   assert.equal((await request("/api/seo/settings",{method:"PATCH",body:{scope:"page",revision:page.data.revision,page_key:"unknown",en:[],hu:[]}})).status,404);
 });
 test("SEO asset delivery and PWA shell include the same versioned module",async()=>{
-  for(const asset of ["/seo-center.js","/seo-center.css","/seo-pages.js","/seo-measurements.js","/seo-research.js"]){
+  for(const asset of ["/seo-center.js","/seo-center.css","/seo-pages.js","/seo-measurements.js","/seo-research.js","/seo-competitors.js"]){
     const res=await fetch(origin+asset);assert.equal(res.status,200);assert.match(res.headers.get("cache-control"),/no-cache/);await res.text();
   }
   const html=await(await fetch(origin+"/")).text(),sw=await(await fetch(origin+"/service-worker.js")).text();
@@ -870,4 +870,195 @@ test("round 07 migration preserves existing catalogue and verifies pre-schema ba
     assert.equal(current.prepare("SELECT COUNT(*) n FROM seo_keyword_research_runs").get().n,0);
     assert.deepEqual(current.pragma("foreign_key_check"),[]);
   }finally{current.close();}
+});
+
+
+test("competitor registry is authenticated, permission-reviewed, deduplicated and revision-protected",async()=>{
+  for(const endpoint of ["/api/seo/competitors","/api/seo/competitors/keywords"]){
+    for(const [auth,status] of [[null,401],[worker,403],[manager,403]])assert.equal((await request(endpoint,{auth})).status,status);
+    const good=await request(endpoint);assert.equal(good.status,200);assert.equal(good.headers.get("cache-control"),"no-store");
+  }
+  const input={name:"Fixture competitor",origin:"https://piano-competitor.example.com",notes:"Isolated test only; no external requests"};
+  assert.equal((await request("/api/seo/competitors",{method:"POST",body:input})).data.error,"SEO_COMPETITOR_PERMISSION_REQUIRED");
+  assert.equal((await request("/api/seo/competitors",{method:"POST",auth:worker,body:{...input,permission_reviewed:true}})).status,403);
+  for(const origin of ["https://127.0.0.1","https://[::1]","https://piano-competitor.example.com/checkout","https://piano-competitor.example.com/?q=test"]){
+    assert.equal((await request("/api/seo/competitors",{method:"POST",body:{...input,origin,permission_reviewed:true}})).status,400);
+  }
+  assert.equal((await request("/api/seo/competitors",{method:"POST",body:{...input,origin:"https://www.klavierhaus.com",permission_reviewed:true}})).data.error,"SEO_COMPETITOR_OWN_DOMAIN");
+  const created=await request("/api/seo/competitors",{method:"POST",body:{...input,permission_reviewed:true}});assert.equal(created.status,200,JSON.stringify(created.data));
+  const row=created.data,url="/api/seo/competitors/"+row.id;
+  assert.equal(row.status,"ACTIVE");assert.ok(row.permission_reviewed_at);
+  assert.equal((await request("/api/seo/competitors",{method:"POST",body:{...input,origin:"https://www.piano-competitor.example.com",permission_reviewed:true}})).status,409);
+  assert.equal((await request(url,{method:"PUT",body:{revision:"stale",name:"bad"}})).status,409);
+  assert.equal((await request(url,{method:"PUT",body:{revision:row.revision,origin:"https://different.example.com"}})).status,400);
+  assert.equal((await request(url+"/analyze",{method:"POST",body:{language:"en",keyword_ids:[]}})).data.error,"SEO_COMPETITOR_CONFIRMATION_REQUIRED");
+  assert.equal((await request(url+"/analyze",{method:"POST",body:{confirm:true,language:"en",keyword_ids:[],page_limit:13}})).status,400);
+  // ERP fixture's configured .test website is deliberately not a public crawl target.
+  assert.equal((await request(url+"/analyze",{method:"POST",body:{confirm:true,language:"en",keyword_ids:[],page_limit:4}})).data.error,"SEO_COMPETITOR_OWN_CONFIGURATION_REQUIRED");
+  const archived=await request(url,{method:"DELETE",body:{revision:row.revision}});assert.equal(archived.status,200);assert.equal(archived.data.status,"ARCHIVED");
+  assert.equal((await request(url,{method:"PUT",body:{revision:archived.data.revision,status:"ACTIVE"}})).status,400);
+  const restored=await request(url,{method:"PUT",body:{revision:archived.data.revision,status:"ACTIVE",permission_reviewed:true,name:"Fixture competitor"}});
+  assert.equal(restored.status,200);assert.equal(restored.data.status,"ACTIVE");
+});
+
+test("competitor comparison uses real crawler over isolated HTTP fixtures, persists history, partial samples and quotas",async()=>{
+  const {createCrawler}=require("../server/seo-crawler"),{createCompetitorService}=require("../server/seo-competitors");
+  const competitor=db.prepare("SELECT * FROM seo_competitors WHERE host_key='piano-competitor.example.com'").get();
+  const own="https://piano-own.example.com",other=competitor.origin,keywords=[];
+  for(const phrase of ["Fixture piano restoration gap","Fixture piano tuning overlap","Fixture hidden nav term"]){
+    const row=await request("/api/seo/keywords",{method:"POST",body:{phrase,language:"en",country:"US",region:"",priority:"HIGH",assignments:[]}});
+    assert.equal(row.status,201,JSON.stringify(row.data));keywords.push(row.data);
+  }
+  const options=await request("/api/seo/competitors/keywords?language=en&q=Fixture%20piano");assert.ok(options.data.items.some(k=>k.id===keywords[0].id));
+  const response=(body="",status=200,headers={})=>({status,body,headers:{"content-type":"text/html; charset=utf-8",...headers},bytes:Buffer.byteLength(body),ttfb_ms:30,elapsed_ms:50});
+  let now=Date.now(),blockOwn=false,calls=[];
+  const crawler=createCrawler({clock:()=>now,wait:async ms=>{now+=ms;},transport:async url=>{
+    calls.push(url);const u=new URL(url),isOwn=u.origin===own;
+    assert.ok(isOwn||u.origin===other);
+    if(u.pathname==="/robots.txt")return response("User-agent: *\nDisallow: /blocked\n"+(isOwn&&blockOwn?"Disallow: /\n":""),200,{"content-type":"text/plain"});
+    if(u.pathname==="/sitemap.xml")return response("<urlset><url><loc>"+u.origin+"/services</loc></url><url><loc>"+u.origin+"/hu</loc></url></urlset>",200,{"content-type":"application/xml"});
+    if(u.pathname==="/")return response('<html lang="en"><head><title>'+(isOwn?'Fixture Klavierhaus':'Fixture piano restoration gap')+'</title><link rel="canonical" href="'+u.origin+'/"></head><body><nav>Fixture hidden nav term</nav><main><h1>Fixture piano tuning overlap</h1>'+(isOwn?'<img src="piano.png">':'<img alt="Piano" src="piano.png">')+'<a href="/services">Services</a><a href="/missing">Missing</a><a href="/blocked">Blocked</a><a href="https://third-party.example.com/">Third party</a></main></body></html>');
+    if(u.pathname==="/services")return response('<html lang="en"><head><meta name="description" content="Services"></head><body><main><h1>'+(isOwn?"Fixture piano tuning overlap":"Fixture piano restoration gap")+'</h1></main></body></html>');
+    if(u.pathname==="/hu")return response('<html lang="hu"><title>Magyar</title><body><h1>Fixture piano restoration gap</h1></body></html>');
+    if(u.pathname==="/missing")return response("",404);
+    throw Error("Unexpected request "+url);
+  }});
+  const service=createCompetitorService({db,store:{sync:()=>{}},websiteBaseUrl:own,crawl:crawler});
+  const input={confirm:true,language:"en",page_limit:8,keyword_ids:keywords.map(k=>k.id)};
+  await assert.rejects(service.analyze(competitor.id,{...input,keyword_ids:["not-found"]},"fixture"),{seoCode:"SEO_COMPETITOR_INVALID_KEYWORDS"});
+  const result=await service.analyze(competitor.id,input,"fixture");
+  assert.equal(result.status,"PARTIAL");
+  assert.equal(result.result.own.summary.html_pages,3);assert.equal(result.result.competitor.summary.html_pages,3);
+  assert.equal(result.result.own.summary.language_pages,2);assert.equal(result.result.own.summary.other_language_pages,1);
+  assert.equal(result.result.own.summary.broken_sampled_internal_links,1);
+  const gap=result.result.comparison.keyword_coverage.find(k=>k.id===keywords[0].id);
+  assert.equal(gap.own_pages,0);assert.equal(gap.competitor_pages,2);assert.equal(gap.classification,"POTENTIAL_SAMPLE_GAP");
+  const overlap=result.result.comparison.keyword_coverage.find(k=>k.id===keywords[1].id);assert.equal(overlap.classification,"BOTH_SAMPLES");
+  assert.equal(result.result.comparison.keyword_coverage.find(k=>k.id===keywords[2].id).classification,"NEITHER_SAMPLE");
+  assert.equal(result.result.comparison.potential_gaps,1);
+  assert.equal(result.result.comparison.technical.find(k=>k.metric==="missing_alt").difference,100);
+  assert.ok(!calls.some(u=>/third-party|\/blocked/.test(u)));
+  const url="/api/seo/competitors/"+competitor.id;
+  const stored=await request(url+"/history/"+result.id);assert.equal(stored.status,200);assert.deepEqual(stored.data.result,result.result);
+  assert.equal((await request(url+"/history/"+result.id,{auth:manager})).status,403);
+  await assert.rejects(service.analyze(competitor.id,input,"fixture"),{seoCode:"SEO_COMPETITOR_COOLDOWN"});
+  db.prepare("UPDATE seo_competitor_snapshots SET started_at='2025-01-01T00:00:00Z' WHERE id=?").run(result.id);
+  now=Date.now();blockOwn=true;
+  const partial=await service.analyze(competitor.id,input,"fixture");
+  assert.equal(partial.status,"PARTIAL");assert.equal(partial.result.own.status,"NO_HTML");assert.equal(partial.result.comparison.potential_gaps,null);
+  assert.ok(partial.result.comparison.keyword_coverage.every(k=>k.classification==="NOT_COMPARABLE"));
+  db.prepare("UPDATE seo_competitor_snapshots SET started_at='2025-01-02T00:00:00Z' WHERE id=?").run(partial.id);
+  assert.equal((await request(url+"/history")).data.items.length,2);
+  // Explicitly test the persistent single-run lock, review expiry and daily budget.
+  const insert=db.prepare("INSERT INTO seo_competitor_snapshots(id,competitor_id,request_json,status,started_at) VALUES(?,?,?,?,?)");
+  insert.run("fixture-running",competitor.id,JSON.stringify(result.request),"RUNNING",new Date().toISOString());
+  await assert.rejects(service.analyze(competitor.id,input,"fixture"),{seoCode:"SEO_COMPETITOR_RUNNING"});
+  db.prepare("DELETE FROM seo_competitor_snapshots WHERE id='fixture-running'").run();
+  const review=competitor.permission_reviewed_at;db.prepare("UPDATE seo_competitors SET permission_reviewed_at='2020-01-01T00:00:00Z' WHERE id=?").run(competitor.id);
+  await assert.rejects(service.analyze(competitor.id,input,"fixture"),{seoCode:"SEO_COMPETITOR_PERMISSION_REVIEW_EXPIRED"});
+  db.prepare("UPDATE seo_competitors SET permission_reviewed_at=? WHERE id=?").run(review,competitor.id);
+  for(let i=0;i<3;i++)insert.run("fixture-quota-"+i,competitor.id,JSON.stringify(result.request),"ERROR",new Date(Date.now()-120000-i*1000).toISOString());
+  await assert.rejects(service.analyze(competitor.id,input,"fixture"),{seoCode:"SEO_COMPETITOR_LOCAL_QUOTA"});
+  db.prepare("DELETE FROM seo_competitor_snapshots WHERE id LIKE 'fixture-quota-%'").run();
+  assert.deepEqual(db.pragma("foreign_key_check"),[]);
+});
+
+test("actual Chrome competitor registry, saved comparison, keyword selection and responsive layout",{timeout:60000},async()=>{
+  await browserRun(async({send,evaluate,wait,errors})=>{
+    await send("Page.addScriptToEvaluateOnNewDocument",{source:"if(location.origin==="+JSON.stringify(origin)+"){sessionStorage.setItem('kh_token',"+JSON.stringify(admin)+");localStorage.setItem('kh_language','en');window.confirm=()=>true;}"});
+    await send("Emulation.setDeviceMetricsOverride",{width:1440,height:900,deviceScaleFactor:1,mobile:false});
+    await send("Page.navigate",{url:origin+"/#seo"});await wait("!!document.querySelector('.seo-metric')","overview");
+    await evaluate("document.querySelector('[data-seo-tab=competitors]').click()");
+    await wait("!!document.querySelector('#seoCompRegistryForm')","competitor screen");
+    await evaluate("(()=>{const f=document.querySelector('#seoCompRegistryForm');f.elements.name.value='Browser competitor fixture';f.elements.origin.value='https://browser-competitor.example.com';f.elements.permission_reviewed.checked=true;f.requestSubmit();return true})()");
+    await wait("document.querySelector('#seoCompRegistryForm [name=origin]')?.readOnly","registry saved");
+    const browserRow=db.prepare("SELECT * FROM seo_competitors WHERE host_key='browser-competitor.example.com'").get();assert.ok(browserRow);
+    await evaluate("document.querySelector('#seoCompArchive').click()");
+    await wait("document.querySelector('#seoCompArchive')?.innerText.includes('Restore')","archive complete");
+    assert.equal(db.prepare("SELECT status FROM seo_competitors WHERE id=?").get(browserRow.id).status,"ARCHIVED");
+    const fixture=db.prepare("SELECT id FROM seo_competitors WHERE host_key='piano-competitor.example.com'").get();
+    const snapshot=db.prepare("SELECT id FROM seo_competitor_snapshots WHERE competitor_id=? AND started_at='2025-01-01T00:00:00Z'").get(fixture.id);
+    await evaluate("(()=>{const f=document.querySelector('#seoCompSelected');f.value="+JSON.stringify(fixture.id)+";f.dispatchEvent(new Event('change',{bubbles:true}));return true})()");
+    await wait("Array.from(document.querySelector('#seoCompHistory')?.options||[]).some(x=>x.value==="+JSON.stringify(snapshot.id)+")","saved sample choice");
+    await evaluate("(()=>{document.querySelector('#seoCompHistory').value="+JSON.stringify(snapshot.id)+";document.querySelector('#seoCompLoad').click();return true})()");
+    await wait("document.querySelector('#seoCompResults')?.innerText.includes('Potential sample gap')","comparison");
+    assert.ok(await evaluate("document.querySelector('#seoCompResults').innerText.includes('Fixture piano restoration gap')"));
+    await wait("!!document.querySelector('[data-comp-key]')","active catalogue");
+    await evaluate("document.querySelector('[data-comp-key]').click()");
+    await wait("document.querySelector('#seoCompKeywordCount').innerText.includes('1 / 100')","selected keyword");
+    const evidence=process.env.SEO_BROWSER_EVIDENCE;
+    for(const [width,height] of [[1440,900],[1024,768],[768,1024],[390,844],[320,720]]){
+      await send("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});await sleep(100);
+      assert.ok(await evaluate("(()=>{const e=document.querySelector('.seo-layout');return e&&e.scrollWidth<=e.clientWidth+2})()"),"competitor layout overflow "+width);
+      if(evidence&&(width===1440||width===390)){await evaluate("document.querySelector('#seoCompResults').scrollIntoView()");const snap=await send("Page.captureScreenshot",{format:"png"});fs.writeFileSync(path.join(evidence,"seo-competitors-"+width+".png"),Buffer.from(snap.data,"base64"));}
+    }
+    assert.deepEqual(errors,[]);
+  });
+});
+
+test("round 08 migration backs up existing database before adding competitor tables",()=>{
+  const dir=path.join(temp,"competitor-migration");fs.mkdirSync(dir,{recursive:true});
+  const oldDb=path.join(dir,"old.sqlite"),backupDir=path.join(dir,"backups"),migrationEnv={...env,DB_PATH:oldDb,BACKUP_DIR:backupDir,UPLOAD_DIR:path.join(dir,"uploads")};
+  const runInit=()=>spawnSync(process.execPath,[path.join(root,"server","init-db.js")],{cwd:root,env:migrationEnv,encoding:"utf8"});
+  const init=runInit();assert.equal(init.status,0,init.stdout+"\n"+init.stderr);
+  const old=new Database(oldDb);
+  try{old.exec("DROP TABLE seo_competitor_external_reports; DROP TABLE seo_competitor_snapshots; DROP TABLE seo_competitors;");old.prepare("INSERT INTO seo_keywords(id,phrase,phrase_key,language,source,revision) VALUES('preserved-comp-key','Preserved phrase','preserved phrase','en','MANUAL','old')").run();}finally{old.close();}
+  const migrated=runInit();assert.equal(migrated.status,0,migrated.stdout+"\n"+migrated.stderr);
+  const names=fs.readdirSync(backupDir).filter(x=>x.startsWith("seo-competitors-pre-migration-"));assert.equal(names.length,1);
+  const backup=new Database(path.join(backupDir,names[0]),{readonly:true});
+  try{assert.equal(backup.pragma("integrity_check",{simple:true}),"ok");assert.equal(backup.prepare("SELECT phrase FROM seo_keywords WHERE id='preserved-comp-key'").get().phrase,"Preserved phrase");}finally{backup.close();}
+  const current=new Database(oldDb);
+  try{assert.equal(current.prepare("SELECT COUNT(*) n FROM seo_competitors").get().n,0);assert.equal(current.prepare("SELECT COUNT(*) n FROM seo_competitor_snapshots").get().n,0);assert.equal(current.prepare("SELECT revision FROM seo_keywords WHERE id='preserved-comp-key'").get().revision,"old");assert.deepEqual(current.pragma("foreign_key_check"),[]);}finally{current.close();}
+});
+
+
+test("external competitor evidence validates actual scope, attestation, device and metric semantics",async()=>{
+ const row=db.prepare("SELECT id,origin FROM seo_competitors WHERE host_key='piano-competitor.example.com'").get();
+ const base="/api/seo/competitors/"+row.id+"/evidence",common={source_name:"Authorized fixture export",source_reference:"Isolated CSV fixture",observed_date:new Date().toISOString().slice(0,10)};
+ for(const auth of [worker,manager])assert.equal((await request(base,{auth})).status,403);
+ assert.equal((await request(base,{auth:null})).status,401);
+ const serp={...common,kind:"SERP",csv:"phrase,language,country,region,device,rank,checked_depth,url\r\nPiano tuning,en,US,New York,MOBILE,7,100,"+row.origin+"/repairs\r\nPiano restoration,en,US,New York,DESKTOP,,100,\r\n"};
+ const preview=await request(base+"/import",{method:"POST",body:{...serp,preview:true}});
+ assert.equal(preview.status,200,JSON.stringify(preview.data));assert.equal(preview.data.rows[0].rank,7);assert.equal(preview.data.rows[1].rank,null);assert.equal(preview.data.rows[1].status,"NOT_FOUND_WITHIN_DEPTH");
+ assert.equal((await request(base)).data.items.length,0);
+ assert.equal((await request(base+"/import",{method:"POST",body:{...serp,digest:preview.data.digest}})).status,409);
+ assert.equal((await request(base+"/import",{method:"POST",body:{...serp,source_name:"changed",digest:preview.data.digest,attest:true}})).status,409);
+ assert.equal((await request(base+"/import",{method:"POST",body:{...serp,csv:serp.csv.replace(row.origin,"https://other.example.com"),preview:true}})).status,400);
+ assert.equal((await request(base+"/import",{method:"POST",body:{...serp,csv:serp.csv.replace("7,100","101,100"),preview:true}})).status,400);
+ const saved=await request(base+"/import",{method:"POST",body:{...serp,digest:preview.data.digest,attest:true}});
+ assert.equal(saved.status,200,JSON.stringify(saved.data));assert.equal(saved.data.provenance,"ADMIN_DECLARED_NOT_PROVIDER_VERIFIED");
+ const duplicate=await request(base+"/import",{method:"POST",body:{...serp,digest:preview.data.digest,attest:true}});assert.equal(duplicate.data.id,saved.data.id);assert.equal(duplicate.data.cached,true);
+ assert.deepEqual((await request(base+"/"+saved.data.id)).data.rows,saved.data.rows);
+ const other=[
+  {...common,kind:"BACKLINKS",csv:"scope_url,backlinks,referring_domains\n"+row.origin+"/,150,20"},
+  {...common,kind:"LAB_PERFORMANCE",csv:"url,device,performance_score,lcp_ms,cls,tbt_ms\n"+row.origin+"/,MOBILE,70,2600,0.12,350\n"+row.origin+"/,DESKTOP,92,1400,0.02,120"}
+ ];
+ for(const item of other){
+  const p=await request(base+"/import",{method:"POST",body:{...item,preview:true}});assert.equal(p.status,200,JSON.stringify(p.data));
+  const result=await request(base+"/import",{method:"POST",body:{...item,digest:p.data.digest,attest:true}});assert.equal(result.status,200,JSON.stringify(result.data));assert.equal(result.data.kind,item.kind);
+ }
+ assert.equal((await request(base)).data.items.length,3);
+ assert.deepEqual(db.pragma("foreign_key_check"),[]);
+});
+
+test("actual Chrome external evidence CSV preview and confirmation",{timeout:60000},async()=>{
+ await browserRun(async({send,evaluate,wait,errors})=>{
+  await send("Page.addScriptToEvaluateOnNewDocument",{source:"if(location.origin==="+JSON.stringify(origin)+"){sessionStorage.setItem('kh_token',"+JSON.stringify(admin)+");localStorage.setItem('kh_language','en');window.confirm=()=>true;}"});
+  await send("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:1,mobile:false});
+  await send("Page.navigate",{url:origin+"/#seo"});await wait("!!document.querySelector('.seo-metric')","overview");
+  await evaluate("document.querySelector('[data-seo-tab=competitors]').click()");await wait("!!document.querySelector('#seoCompSelected')","registry");
+  const competitor=db.prepare("SELECT id,origin FROM seo_competitors WHERE host_key='piano-competitor.example.com'").get();
+  await evaluate("(()=>{const s=document.querySelector('#seoCompSelected');s.value="+JSON.stringify(competitor.id)+";s.dispatchEvent(new Event('change',{bubbles:true}));return true})()");
+  await wait("!!document.querySelector('#seoCompEvidenceForm')","evidence form");
+  const content="scope_url,backlinks,referring_domains\n"+competitor.origin+"/,210,25";
+  await evaluate("(()=>{const f=document.querySelector('#seoCompEvidenceForm');document.querySelector('#seoCompEvidence details').open=true;f.elements.kind.value='BACKLINKS';f.elements.kind.dispatchEvent(new Event('change',{bubbles:true}));f.elements.source_name.value='Browser fixture';f.elements.source_reference.value='Browser fixture report';const dt=new DataTransfer();dt.items.add(new File(["+JSON.stringify(content)+"],'fixture.csv',{type:'text/csv'}));f.elements.file.files=dt.files;f.elements.file.dispatchEvent(new Event('change',{bubbles:true}));f.requestSubmit();return true})()");
+  await wait("document.querySelector('#seoCompEvidenceResult')?.innerText.includes('Preview (not saved)')","evidence preview");
+  assert.equal(await evaluate("document.querySelector('#seoCompEvidenceImport').disabled"),true);
+  await evaluate("document.querySelector('#seoCompEvidenceForm [name=attest]').click()");
+  await wait("!document.querySelector('#seoCompEvidenceImport').disabled","attested evidence");
+  await evaluate("document.querySelector('#seoCompEvidenceImport').click()");
+  await wait("document.querySelector('#seoCompEvidenceResult')?.innerText.includes('Saved declared report')","evidence saved");
+  assert.ok(await evaluate("document.querySelector('#seoCompEvidenceResult').innerText.includes('210')"));
+  assert.deepEqual(errors,[]);
+ });
 });
