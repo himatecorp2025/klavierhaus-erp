@@ -84,7 +84,7 @@ test("scoped settings save preserves other pages, deduplicates, validates, detec
   assert.equal((await request("/api/seo/settings",{method:"PATCH",body:{scope:"page",revision:page.data.revision,page_key:"unknown",en:[],hu:[]}})).status,404);
 });
 test("SEO asset delivery and PWA shell include the same versioned module",async()=>{
-  for(const asset of ["/seo-center.js","/seo-center.css","/seo-pages.js","/seo-measurements.js","/seo-research.js","/seo-competitors.js","/seo-audit.js","/seo-runtime.js"]){
+  for(const asset of ["/seo-center.js","/seo-center.css","/seo-pages.js","/seo-measurements.js","/seo-research.js","/seo-competitors.js","/seo-audit.js","/seo-runtime.js","/seo-reporting.js"]){
     const res=await fetch(origin+asset);assert.equal(res.status,200);assert.match(res.headers.get("cache-control"),/no-cache/);await res.text();
   }
   const html=await(await fetch(origin+"/")).text(),sw=await(await fetch(origin+"/service-worker.js")).text();
@@ -1271,7 +1271,7 @@ test("runtime endpoints enforce real ERP privileges, configuration gates and exa
   const ok=await request(url);assert.equal(ok.status,200,JSON.stringify(ok.data));assert.equal(ok.headers.get("cache-control"),"no-store");
  }
  const status=(await request("/api/seo/scheduler")).data;
- assert.equal(status.runtime_enabled,false);assert.equal(status.status,"DISABLED");assert.equal(status.jobs.length,13);
+ assert.equal(status.runtime_enabled,false);assert.equal(status.status,"DISABLED");assert.equal(status.jobs.length,15);
  assert.equal(status.jobs.find(j=>j.job_key==="COMPETITORS").enabled,false);assert.equal(status.jobs.find(j=>j.job_key==="KEYWORD_VOLUME").enabled,false);
  const job=status.jobs.find(j=>j.job_key==="COMPETITORS"),endpoint="/api/seo/scheduler/jobs/COMPETITORS";
  assert.equal((await request(endpoint,{method:"PUT",body:{revision:job.revision,enabled:true}})).status,403);
@@ -1394,4 +1394,109 @@ test("ERP startServer launches and stops the durable scheduler without a browser
   if(original===undefined)delete process.env.SEO_SCHEDULER_ENABLED;else process.env.SEO_SCHEDULER_ENABLED=original;
   const restore=db.prepare("UPDATE seo_scheduled_jobs SET enabled=?,next_run_at=? WHERE job_key=?");for(const r of previous)restore.run(r.enabled,r.next_run_at,r.job_key);
  }
+});
+
+
+test("management dashboard/report APIs authorize administrators, synchronize exact period, and export immutable evidence",async()=>{
+ const urls=["/api/seo/dashboard","/api/seo/reports"];
+ for(const url of urls){
+  for(const [auth,status] of [[null,401],[worker,403],[manager,403]])assert.equal((await request(url,{auth})).status,status);
+  const ok=await request(url);assert.equal(ok.status,200,JSON.stringify(ok.data));assert.equal(ok.headers.get("cache-control"),"no-store");
+ }
+ assert.equal((await request("/api/seo/dashboard?days=8")).status,400);
+ assert.equal((await request("/api/seo/reports",{method:"POST",body:{kind:"CUSTOM",days:7}})).data.error,"SEO_REPORT_CONFIRMATION_REQUIRED");
+ assert.equal((await request("/api/seo/reports",{method:"POST",auth:worker,body:{kind:"CUSTOM",days:7,confirm:true}})).status,403);
+ assert.equal((await request("/api/seo/dashboard/sync",{method:"POST",body:{provider:"GA4",window:"current",dimension:"query",days:7,confirm:true}})).status,400);
+ const saved=global.fetch,calls=[],range=(await request("/api/seo/dashboard?days=7")).data.period;
+ const gaNames=["sessions","totalUsers","engagedSessions","engagementRate"];
+ global.fetch=async(url,init={})=>{
+  const u=new URL(String(url));if(u.hostname==="127.0.0.1"||u.hostname==="localhost")return saved(url,init);
+  calls.push(u.hostname);
+  if(u.hostname==="oauth2.googleapis.com")return Response.json({access_token:"reporting-fixture-access",expires_in:3600,token_type:"Bearer"});
+  if(u.hostname==="analyticsdata.googleapis.com"){
+   const body=JSON.parse(init.body),p=body.dateRanges[0],cur=p.startDate===range.current.start;
+   assert.ok(cur||p.startDate===range.previous.start);assert.equal(p.endDate,cur?range.current.end:range.previous.end);
+   assert.equal(body.dimensionFilter.filter.stringFilter.value,"Organic Search");
+   const row={...(body.dimensions?{dimensionValues:[{value:p.startDate.replaceAll("-","")}]}:{}),metricValues:(cur?[120,90,84,.7]:[80,60,48,.6]).map(value=>({value:String(value)}))};
+   return Response.json({metricHeaders:gaNames.map(name=>({name})),metadata:{timeZone:"America/New_York"},rows:[row]});
+  }
+  throw Error("Unexpected reporting provider call");
+ };
+ try{
+  const blocked=await request("/api/seo/dashboard/sync",{method:"POST",body:{provider:"SEARCH_CONSOLE",window:"current",dimension:"date",days:7,confirm:true}});
+  assert.equal(blocked.status,409,JSON.stringify(blocked.data));assert.equal(blocked.data.error,"SEO_REPORT_PROPERTY_SCOPE_MISMATCH");
+  for(const window of ["current","previous"]){
+   const r=await request("/api/seo/dashboard/sync",{method:"POST",body:{provider:"GA4",window,dimension:"date",days:7,confirm:true}});
+   assert.equal(r.status,200,JSON.stringify(r.data));assert.equal(r.data.measurement.result.totals.sessions,window==="current"?120:80);
+  }
+  assert.equal(calls.filter(x=>x==="analyticsdata.googleapis.com").length,4);
+  const d=await request("/api/seo/dashboard?days=7");
+  assert.equal(d.data.providers.SEARCH_CONSOLE.current.status,"SCOPE_MISMATCH");assert.equal(d.data.providers.SEARCH_CONSOLE.current.totals,null);
+  assert.equal(d.data.providers.GA4.comparable,true);assert.equal(d.data.providers.GA4.comparison.sessions.absolute,40);assert.equal(d.data.providers.GA4.comparison.totalUsers.absolute,30);
+  assert.equal(d.data.report_status,"PARTIAL");
+  const count=calls.length,generated=await request("/api/seo/reports",{method:"POST",body:{kind:"CUSTOM",days:7,confirm:true}});
+  assert.equal(generated.status,200,JSON.stringify(generated.data));const r=generated.data.report;
+  assert.equal(r.status,"PARTIAL");assert.equal(r.period_start,range.current.start);assert.equal(r.sha256.length,64);assert.equal(calls.length,count);
+  const reportPath="/api/seo/reports/"+r.id;
+  assert.equal((await request(reportPath,{auth:manager})).status,403);
+  const stored=await request(reportPath);assert.deepEqual(stored.data.snapshot,r.snapshot);
+  const csv=await fetch(origin+reportPath+"/export?format=csv",{headers:{Authorization:"Bearer "+admin}});
+  assert.equal(csv.status,200);assert.equal(csv.headers.get("cache-control"),"no-store");assert.match(csv.headers.get("content-disposition"),/attachment; filename="klavierhaus-seo-/);
+  const csvText=await csv.text();assert.match(csvText,/section,scope,period_start/);assert.match(csvText,/"GA4","current"/);assert.ok(!csvText.includes("reporting-fixture-access"));
+  const json=await request(reportPath+"/export?format=json");assert.equal(json.data.sha256,r.sha256);
+  assert.equal((await request(reportPath+"/export?format=html")).status,400);
+  assert.equal((await request(reportPath+"/export?format=json",{auth:worker})).status,403);
+  assert.equal((await request("/api/seo/reports?kind=CUSTOM")).data.total,1);
+  assert.equal(calls.length,count);
+ }finally{global.fetch=saved;}
+});
+
+test("actual Chrome management dashboard, period selector, dated chart, report generation and downloads",{timeout:60000},async()=>{
+ await browserRun(async({send,evaluate,wait,errors})=>{
+  await send("Page.addScriptToEvaluateOnNewDocument",{source:"if(location.origin==="+JSON.stringify(origin)+"){sessionStorage.setItem('kh_token',"+JSON.stringify(superadmin)+");localStorage.setItem('kh_language','en');window.confirm=()=>true;}"});
+  await send("Emulation.setDeviceMetricsOverride",{width:1440,height:900,deviceScaleFactor:1,mobile:false});
+  await send("Page.navigate",{url:origin+"/#seo"});await wait("!!document.querySelector('#seoDashboardForm')","dashboard");
+  await wait("!!document.querySelector('#seoReportPeriodSummary')","initial saved snapshot");
+  await evaluate("document.querySelector('#seoDashboardPresets [data-report-days=\"7\"]').click()");
+  await wait("document.querySelector('#seoReportPeriodSummary')?.innerText.includes('7 days')&&!!document.querySelector('.seo-chart-current-point')","exact seven-day report and chart");
+  assert.ok(await evaluate("document.querySelector('#seoDashboardResults').innerText.includes('Organic sessions')"));
+  assert.equal(await evaluate("document.querySelector('[data-report-sync=SEARCH_CONSOLE]').disabled"),true);
+  const evidence=process.env.SEO_BROWSER_EVIDENCE;
+  for(const [width,height] of [[1440,900],[1024,768],[768,1024],[390,844],[320,720]]){
+   await send("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});await sleep(100);
+   assert.ok(await evaluate("(()=>{const e=document.querySelector('.seo-layout');return e&&e.scrollWidth<=e.clientWidth+2})()"),"dashboard overflow "+width);
+   if(evidence&&(width===1440||width===390)){await evaluate("document.querySelector('.seo-report-chart svg').scrollIntoView({block:'center'})");const snap=await send("Page.captureScreenshot",{format:"png"});fs.writeFileSync(path.join(evidence,"seo-dashboard-"+width+".png"),Buffer.from(snap.data,"base64"));}
+  }
+  await evaluate("document.querySelector('[data-seo-tab=reports]').click()");
+  await wait("!!document.querySelector('#seoReportForm')&&!!document.querySelector('[data-report-open]')","saved management reports");
+  await evaluate("document.querySelector('#seoReportForm').requestSubmit()");
+  await wait("document.querySelector('#seoReportMessage')?.textContent==='Report saved.'&&!!document.querySelector('[data-export-report=csv]')","manual report saved");
+  const count=(await request("/api/seo/reports?kind=CUSTOM")).data.total;assert.equal(count,2);
+  // Intercept the download click after the real authenticated export response is returned.
+  await evaluate("(()=>{window.__reportDownloads=[];const original=HTMLAnchorElement.prototype.click;HTMLAnchorElement.prototype.click=function(){if(this.download){window.__reportDownloads.push(this.download);return;}return original.call(this);};return true})()");
+  await evaluate("document.querySelector('[data-export-report=csv]').click()");await wait("window.__reportDownloads?.some(x=>x.endsWith('.csv'))","CSV download");
+  await evaluate("document.querySelector('[data-export-report=json]').click()");await wait("window.__reportDownloads?.some(x=>x.endsWith('.json'))","JSON download");
+  for(const [width,height] of [[1440,900],[1024,768],[768,1024],[390,844],[320,720]]){
+   await send("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});await sleep(100);
+   assert.ok(await evaluate("(()=>{const e=document.querySelector('.seo-layout');return e&&e.scrollWidth<=e.clientWidth+2})()"),"report overflow "+width);
+   if(evidence&&(width===1440||width===390)){await evaluate("document.querySelector('#seoReportDetail').scrollIntoView()");const snap=await send("Page.captureScreenshot",{format:"png"});fs.writeFileSync(path.join(evidence,"seo-reports-"+width+".png"),Buffer.from(snap.data,"base64"));}
+  }
+  await evaluate("setLanguage('hu',{save:false})");await wait("document.querySelector('#seoReportForm')?.innerText.includes('Riporttípus')","Hungarian report UI");
+  assert.deepEqual(errors,[]);
+ });
+});
+
+test("round 11 migration backs up scheduler data and adds immutable reports without data loss",()=>{
+ const dir=path.join(temp,"reporting-migration");fs.mkdirSync(dir,{recursive:true});
+ const oldDb=path.join(dir,"old.sqlite"),backupDir=path.join(dir,"backups"),migrationEnv={...env,DB_PATH:oldDb,BACKUP_DIR:backupDir,UPLOAD_DIR:path.join(dir,"uploads")};
+ const runInit=()=>spawnSync(process.execPath,[path.join(root,"server","init-db.js")],{cwd:root,env:migrationEnv,encoding:"utf8"});
+ const init=runInit();assert.equal(init.status,0,init.stdout+"\n"+init.stderr);
+ const old=new Database(oldDb);
+ try{old.exec("DROP TABLE seo_reports");old.prepare("INSERT INTO seo_scheduled_jobs(job_key,enabled,interval_seconds,next_run_at,revision,cursor_json) VALUES('HEALTH',1,900,'2026-11-29T00:00:00Z','preserved','{}')").run();}finally{old.close();}
+ const migrated=runInit();assert.equal(migrated.status,0,migrated.stdout+"\n"+migrated.stderr);
+ const names=fs.readdirSync(backupDir).filter(x=>x.startsWith("seo-reporting-pre-migration-"));assert.equal(names.length,1);
+ const backup=new Database(path.join(backupDir,names[0]),{readonly:true});
+ try{assert.equal(backup.pragma("integrity_check",{simple:true}),"ok");assert.equal(backup.prepare("SELECT revision FROM seo_scheduled_jobs WHERE job_key='HEALTH'").get().revision,"preserved");}finally{backup.close();}
+ const current=new Database(oldDb);
+ try{assert.equal(current.prepare("SELECT COUNT(*) n FROM seo_reports").get().n,0);assert.equal(current.prepare("SELECT revision FROM seo_scheduled_jobs WHERE job_key='HEALTH'").get().revision,"preserved");assert.deepEqual(current.pragma("foreign_key_check"),[]);}finally{current.close();}
 });

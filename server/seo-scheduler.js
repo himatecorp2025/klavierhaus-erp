@@ -8,7 +8,7 @@ const DEFINITIONS={
  HEALTH:{interval:900,enabled:true},SITEMAP:{interval:3600,enabled:true},AUDIT:{interval:86400,enabled:true},
  GSC:{interval:86400,enabled:true},GA4:{interval:86400,enabled:true},CLARITY:{interval:86400,enabled:true},GSC_SITEMAPS:{interval:86400,enabled:true},GSC_INSPECT:{interval:21600,enabled:true},
  FIELD_PERFORMANCE:{interval:3600,enabled:true},LAB_PERFORMANCE:{interval:7200,enabled:true},
- COMPETITORS:{interval:7200,enabled:false},KEYWORD_VOLUME:{interval:86400,enabled:false},ALERT_RECONCILE:{interval:300,enabled:true}
+ COMPETITORS:{interval:7200,enabled:false},KEYWORD_VOLUME:{interval:86400,enabled:false},ALERT_RECONCILE:{interval:300,enabled:true},REPORT_WEEKLY:{interval:86400,enabled:true},REPORT_MONTHLY:{interval:86400,enabled:true}
 };
 const safeError=e=>/^(?:SEO_|GOOGLE_OAUTH_)[A-Z0-9_]{1,100}$/.test(e?.seoCode||e?.message||"")?(e.seoCode||e.message):"SEO_SCHEDULER_OPERATION_FAILED";
 const fail=(code,status=400)=>{throw Object.assign(Error(code),{seoCode:code,status});};
@@ -103,7 +103,7 @@ function createScheduler({db,handlers,env=process.env,clock=Date.now,isSuspended
  function stop(){stopped=true;if(timer)clearInterval(timer);timer=null;}
  return {overview,history,configure:(key,input)=>configure.immediate(key,input),queue:(key,input)=>queue.immediate(key,input),tick,start,stop};
 }
-function createSeoJobs({db,performance,alerts,audit,measurement,competitors,research,store,origin=ORIGIN}){
+function createSeoJobs({db,performance,alerts,audit,measurement,competitors,research,store,reporting,origin=ORIGIN}){
  const result=(status,detail={},extras={})=>({status,detail,...extras});
  const skip=reason=>result("SKIPPED",{reason});
  const blocked=code=>result("BLOCKED",{reason:code},{error_code:code});
@@ -172,12 +172,13 @@ function createSeoJobs({db,performance,alerts,audit,measurement,competitors,rese
    const {keys,applied}=db.transaction(()=>{const active=new Set(db.prepare("SELECT phrase_key FROM seo_keywords WHERE status='ACTIVE' AND language=? AND country=? AND region=?").all(first.language,first.country,first.region).map(k=>k.phrase_key));const keys=(r.result?.rows||[]).filter(x=>wanted.has(normalized(x.phrase))&&active.has(normalized(x.phrase))).map(x=>x.key);const applied=keys.length?research.apply(r.id,{confirm:true,keys},"SEO_SCHEDULER"):null;if(applied?.created)throw Error("SEO_RESEARCH_UNEXPECTED_CATALOGUE_CREATION");return {keys,applied};})();
    return result(keys.length===batch.length?"SUCCESS":"PARTIAL",{research_id:r.id,requested:batch.length,matched:keys.length,linked:applied?.linked??0,unmatched:batch.length-keys.length});
   },
+  REPORT_WEEKLY:ctx=>reporting.scheduled("WEEKLY",ctx),REPORT_MONTHLY:ctx=>reporting.scheduled("MONTHLY",ctx),
   ALERT_RECONCILE:async()=>{alerts.reconcileAudit();alerts.reconcilePerformance();alerts.overdue(audit.overview());for(const r of db.prepare("SELECT j.* FROM seo_job_runs j WHERE j.job_key<>'ALERT_RECONCILE' AND j.status IN ('SUCCESS','BLOCKED','ERROR','INTERRUPTED') AND NOT EXISTS(SELECT 1 FROM seo_job_runs later WHERE later.job_key=j.job_key AND later.status IN ('SUCCESS','BLOCKED','ERROR','INTERRUPTED') AND (later.started_at>j.started_at OR (later.started_at=j.started_at AND later.rowid>j.rowid)))").all())alerts.scheduler(r.job_key,r.status,r.error_code,r.id);return result("SUCCESS");}
  };
 }
-function registerSeoRuntimeRoutes({app,db,auth,admin,requireSuperadmin,noStore,audit,env,notifications,websiteBaseUrl,isSuspended,performance,auditService,measurementService,competitorService,researchService,store}){
+function registerSeoRuntimeRoutes({app,db,auth,admin,requireSuperadmin,noStore,audit,env,notifications,websiteBaseUrl,isSuspended,performance,auditService,measurementService,competitorService,researchService,store,reporting}){
  const {createSeoAlerts}=require("./seo-alerts");
- const alerts=createSeoAlerts({db,notifications,websiteBaseUrl}),handlers=createSeoJobs({db,performance,alerts,audit:auditService,measurement:measurementService,competitors:competitorService,research:researchService,store});
+ const alerts=createSeoAlerts({db,notifications,websiteBaseUrl}),handlers=createSeoJobs({db,performance,alerts,audit:auditService,measurement:measurementService,competitors:competitorService,research:researchService,store,reporting});
  const scheduler=createScheduler({db,handlers,env,isSuspended,onResult:r=>alerts.scheduler(r.job_key,r.status,r.error_code,r.id,r.detail)});
  const wrap=fn=>async(req,res)=>{try{return res.json(await fn(req));}catch(e){if(!e.status)throw e;return res.status(e.status).json({error:e.seoCode||e.message});}};
  const superOnly=requireSuperadmin||((_req,res)=>res.status(403).json({error:"PERMISSION_DENIED"}));

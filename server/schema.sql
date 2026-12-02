@@ -2058,3 +2058,22 @@ CREATE TABLE IF NOT EXISTS seo_alert_events (
   observation_key TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_seo_alert_events_history ON seo_alert_events(alert_id,created_at DESC);
+
+-- Round 11: immutable management reports and exact-period report lookup.
+CREATE TABLE IF NOT EXISTS seo_reports (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL CHECK(kind IN ('CUSTOM','WEEKLY','MONTHLY')),
+  trigger TEXT NOT NULL CHECK(trigger IN ('MANUAL','SCHEDULED')),
+  period_start TEXT NOT NULL,
+  period_end TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('COMPLETE','PARTIAL')),
+  snapshot_json TEXT NOT NULL,
+  sha256 TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  created_by TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_seo_reports_history ON seo_reports(created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_seo_reports_scheduled ON seo_reports(kind,period_start,period_end) WHERE trigger='SCHEDULED';
+CREATE INDEX IF NOT EXISTS idx_seo_provider_report_period ON seo_provider_reports(provider,resource,json_extract(request_json,'$.start'),json_extract(request_json,'$.end'),observed_at DESC);
+CREATE INDEX IF NOT EXISTS idx_seo_performance_finished ON seo_performance_measurements(finished_at DESC);
+CREATE INDEX IF NOT EXISTS idx_seo_audit_finished ON seo_audit_runs(finished_at DESC);

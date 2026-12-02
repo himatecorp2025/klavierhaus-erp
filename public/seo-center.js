@@ -13,7 +13,7 @@ const seoCenterTabs = [
   ["audit","Technical Audit","Technikai audit"],
   ["performance","Performance","Teljesítmény"],
   ["alerts","Alerts","Hibajelzések"],
-  ["reports","Reports","Riportok",11],
+  ["reports","Reports","Riportok"],
   ["integrations","Integrations","Integrációk"]
 ];
 const seoPageLabels = {
@@ -36,6 +36,7 @@ function seoResetSession() {
   seoCompetitorReset();
   seoAuditReset();
   seoRuntimeReset();
+  seoReportingReset();
   Object.assign(seoCenterState,{section:"overview",page:"home",owner:null,token:null,draft:null,saving:false});
 }
 function seoKeywordDraftDirty() {
@@ -185,6 +186,8 @@ async function renderSeoCenter() {
   }));
   try{
     if(tab[3]){host.innerHTML=seoPendingMarkup(tab);return;}
+    if(tab[0]==="reports"){await seoRenderManagementReports(host,valid);return;}
+    if(tab[0]==="overview"){await seoRenderDashboard(host,valid);return;}
     if(tab[0]==="performance"){await seoRenderPerformance(host,valid);return;}
     if(tab[0]==="alerts"){await seoRenderAlerts(host,valid);return;}
     if(tab[0]==="audit"){await seoRenderAudit(host,valid);return;}

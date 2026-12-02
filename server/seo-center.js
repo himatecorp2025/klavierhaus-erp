@@ -13,6 +13,7 @@ const {registerCompetitorRoutes}=require("./seo-competitors");
 const {registerSeoAuditRoutes}=require("./seo-audit-engine");
 const {registerPerformanceRoutes}=require("./seo-performance");
 const {registerSeoRuntimeRoutes}=require("./seo-scheduler");
+const {registerSeoReportingRoutes}=require("./seo-reporting");
 
 const KEY = "website_seo_settings";
 const ROUTES_KEY = "website_page_route_settings";
@@ -34,7 +35,8 @@ function registerSeoCenter({ app, db, auth, permit, requireSuperadmin, audit, en
   const measurementService=registerSeoMeasurementRoutes({app,db,auth,admin,requireSuperadmin,noStore,audit,env,websiteBaseUrl});
   const performance=registerPerformanceRoutes({app,db,auth,admin,noStore,audit,env});
   const auditService=registerSeoAuditRoutes({app,db,store:keywordStore,auth,admin,noStore,audit,env,websiteBaseUrl,measurementService,performance});
-  const runtime=registerSeoRuntimeRoutes({app,db,auth,admin,requireSuperadmin,noStore,audit,env,notifications,websiteBaseUrl,isSuspended,performance,auditService,measurementService,competitorService,researchService,store:keywordStore});
+  const reporting=registerSeoReportingRoutes({app,db,auth,admin,noStore,audit,measurement:measurementService});
+  const runtime=registerSeoRuntimeRoutes({app,db,auth,admin,requireSuperadmin,noStore,audit,env,notifications,websiteBaseUrl,isSuspended,performance,auditService,measurementService,competitorService,researchService,store:keywordStore,reporting});
   Object.defineProperty(keywordStore,"runtime",{value:runtime});
   performance.setObserver(runtime.alerts.performance);
   auditService.setObserver(()=>runtime.alerts.reconcileAudit());

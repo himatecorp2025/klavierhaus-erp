@@ -173,3 +173,25 @@
 @media(max-width:600px){.seo-runtime-job{flex-wrap:wrap}.seo-runtime-job>div:first-child{flex-basis:100%}}
 
 #seoPerfForm button:disabled,.seo-runtime-job button:disabled{opacity:.42;cursor:not-allowed;pointer-events:none}
+
+/* Round 11: management dashboard and immutable reports. */
+.seo-report-results{display:grid;gap:16px;min-width:0;max-width:100%}
+.seo-report-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));align-items:end;gap:12px;min-width:0}
+.seo-report-form .field{min-width:0}
+.seo-report-form input,.seo-report-form select{min-width:0;max-width:100%;width:100%}
+.seo-report-form button:disabled,.seo-report-results button:disabled{opacity:.42;cursor:not-allowed;pointer-events:none}
+.seo-report-charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(290px,100%),1fr));gap:12px;min-width:0}
+.seo-report-chart{display:grid;gap:8px;min-width:0;border:1px solid var(--line);border-radius:10px;padding:12px;background:var(--surface-2)}
+.seo-report-chart h3{margin:0;font-size:14px}
+.seo-report-chart svg{display:block;width:100%;height:auto;overflow:visible}
+.seo-report-chart svg text{font-size:15px;fill:var(--muted)}
+.seo-chart-grid{stroke:var(--line);stroke-width:1}
+.seo-chart-current{stroke:var(--accent)}
+.seo-chart-current-point{fill:var(--accent)}
+.seo-chart-previous{stroke:var(--muted);stroke-dasharray:6 4}
+.seo-chart-previous-point{fill:var(--muted)}
+.seo-chart-legend{display:flex;flex-wrap:wrap;gap:12px;font-size:11px;color:var(--muted)}
+.seo-chart-legend span:before{content:"";display:inline-block;width:14px;height:2px;vertical-align:middle;background:var(--accent);margin-right:5px}
+.seo-chart-legend .seo-chart-prior-label:before{background:var(--muted)}
+.seo-report-hash{overflow-wrap:anywhere;word-break:break-all}
+@media(max-width:600px){.seo-report-form{grid-template-columns:minmax(0,1fr)}.seo-report-form button{width:100%}.seo-report-chart{padding:10px}.seo-report-chart svg text{font-size:20px}}
