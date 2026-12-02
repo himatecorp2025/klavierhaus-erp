@@ -1,0 +1,52 @@
+# Klavierhaus SEO 2.0 – local release ledger
+
+Date: 2026-12-02
+Branch: fix/seo-production-20261202
+Baseline: e09b41ceedb70632932d166244538b2b6898f3a2
+
+## Workspace policy
+
+All Klavierhaus development work must stay under C:\Users\Panni\Documents\ChatGPT\Klavierhaus.
+The FLUP game project must not be used. Do not push or merge into develop, modify live Render configuration, enable billable services, or activate AI integrations before the applicable release approval. The SEO branch is local until all twelve rounds and release gates are complete. Preserve existing authentication, ERP suspension controls, consent and customer data.
+
+## Rounds
+
+| Round | Scope | Status |
+| --- | --- | --- |
+| 01 | Local repo isolation, baseline, backup Git ref | LOCAL_PASS (production DB backup required before migration) |
+| 02 | Production indexing guard, canonical host, robots, sitemap, route registry | LOCAL_PASS / PENDING_PRODUCTION |
+| 03 | SEO Control Center | PENDING |
+| 04 | Global/page keyword management | PENDING |
+| 05 | Page SEO, CMS and historical URL redirects | PENDING |
+| 06 | Google integrations | PENDING |
+| 07 | Keyword research | PENDING |
+| 08 | Competitor analysis | PENDING |
+| 09 | Automated audit | PENDING |
+| 10 | Performance, scheduler and alerts | PENDING |
+| 11 | Dashboard, history, reports | PENDING |
+| 12 | Release gate, database backup, deploy and acceptance | PENDING |
+
+## Round 02 acceptance
+
+- Website existing test suite plus new SEO regression suite: 25/25.
+- ERP CMS SEO contract: 3/3 after replacing the obsolete hardcoded redirect contract with the CMS route-based contract and preserving actual HTTP redirect tests.
+- ERP schema/syntax checks, manifest checks and website syntax checks passed.
+- ERP login HTML and private API noindex headers verified by a real HTTP integration test fixture (1/1); public website image assets remain crawlable. ERP robots.txt now blocks API and non-website uploads.
+- A local server used the existing live public, read-only ERP API, generated 56 unique sitemap URLs and returned 200, self canonical and index/follow for 10 sampled static/dynamic bilingual pages.
+- Production is still on the previous build/configuration. Local pass is not live acceptance.
+- New CMS routes must be safe, localized and unique, and cannot shadow reserved endpoints or dynamic catalog namespaces. Previously configured arbitrary intermediate slugs will require persistent redirect history in round 05.
+- Existing route fallback is preserved; sitemap responds 503 instead of publishing a misleading partial feed during upstream errors.
+- No production database writes or migration were needed for round 02.
+
+## Deployment checklist (after round 12)
+
+For existing website Render service klavierhaus-home, merge, do not replace, the environment variables:
+- WEBSITE_BASE_URL=https://klavierhaus.com
+- WEBSITE_ALLOW_INDEXING=true
+- ERP_PUBLIC_API_URL=https://klavierhaus-erp.onrender.com (preserve the existing verified URL)
+
+For existing ERP Render service klavierhaus-erp:
+- WEBSITE_BASE_URL=https://klavierhaus.com
+- Preserve the existing APP_BASE_URL, secrets, database disk, storage, and other settings.
+
+Check domain ownership, HTTPS edge redirect, correct forwarded Host behavior, consent/privacy, backup, branch and commit, and production service plan before deployment. No new paid service. Development/preview indexing must remain false. Verify the existing Render workspace/service before any change, and do not deploy intermediate builds. Verify production health, robots.txt, sitemap, all listed 200/canonical URLs, hreflang, alias redirects, admin/preview noindex, and all key ERP workflows after deployment. Google Search Console property verification and sitemap submission are separate authenticated actions; do not claim indexing based on local metadata or a sitemap.

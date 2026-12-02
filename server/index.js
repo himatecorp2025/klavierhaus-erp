@@ -49,6 +49,13 @@ const { hydrateRuntimeSecrets, registerSystemIntegrationRoutes } = require("./sy
 
 const app = express();
 app.set("trust proxy", 1);
+// The ERP is not a public search destination; published website media remains crawlable.
+app.use((req,res,next)=>{
+  const websiteImage = /^\/uploads\/website\/[a-z0-9._-]+\.(?:png|jpe?g|webp|gif|avif|svg)$/i.test(req.path);
+  if(!websiteImage) res.setHeader("X-Robots-Tag","noindex, nofollow, noarchive");
+  next();
+});
+app.get("/robots.txt",(_req,res)=>res.type("text/plain").send("User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /uploads/\nAllow: /uploads/website/\n"));
 
 const PORT = Number(process.env.PORT || 3030);
 const JWT_SECRET = String(process.env.JWT_SECRET || "");

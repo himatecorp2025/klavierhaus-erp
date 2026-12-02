@@ -14,15 +14,18 @@ const {
   getGlobal,
   getLanguageFromPath,
   getPage,
-  getRoute,
   normalizePathname,
   routeDefinitions,
   shared
 } = require("./site-content");
+const { createRouteRegistry, getRoute, routeContext } = require("./seo-route-registry");
 
 require("dotenv").config();
 
 const DEFAULT_BASE_URL = "https://klavierhaus-home.onrender.com";
+const PRODUCTION_BASE_URL = "https://klavierhaus.com";
+const NO_INDEX = "noindex, nofollow, noarchive";
+const PRODUCTION_ALIASES = new Set(["www.klavierhaus.com", "klavierhaus-home.onrender.com"]);
 
 function escapeHtml(value) {
   return String(value ?? "")
@@ -108,6 +111,7 @@ function normalizeBaseUrl(value) {
 }
 
 function pageUrl(baseUrl, route) {
+  if (/^https?:\/\//i.test(String(route))) return String(route);
   return `${baseUrl}${route === "/" ? "/" : route}`;
 }
 
@@ -582,6 +586,7 @@ function pianoBrandSlug(value) {
   return source.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/&/g," and ").replace(/[^a-z0-9]+/g,"-").replace(/^-+|-+$/g,"").slice(0,80);
 }
 function pianoBrandPath(brand, language) {
+  if (brand.slug === "steinway") return getRoute("steinway", language);
   return language === "hu" ? `/hu/zongorak/${brand.slug}` : `/pianos/${brand.slug}`;
 }
 function pianoBrandContentKey(brand){return brand.slug==="steinway"?"steinway":`piano-brand--${brand.slug}`;}
@@ -616,7 +621,9 @@ function uniquePianoBrands(items=[], configured=[]) {
 }
 
 function servicePath(item, language) {
-  return language === "hu" ? `/hu/szolgaltatasok/${item.slug}` : `/services/${item.slug}`;
+  const bundled = (language === "hu" ? "/hu/szolgaltatasok/" : "/services/") + item.slug;
+  const match = routeContext.getStore()?.previous(bundled);
+  return match ? getRoute(match.key, match.language) : bundled;
 }
 
 function artistPath(item, language) {
@@ -981,7 +988,10 @@ function renderNotFound({ language, baseUrl, allowIndexing, nonce }) {
 function createApp(options = {}) {
   const app = express();
   const baseUrl = normalizeBaseUrl(options.baseUrl ?? process.env.WEBSITE_BASE_URL);
-  const allowIndexing = options.allowIndexing ?? String(process.env.WEBSITE_ALLOW_INDEXING || "false").toLowerCase() === "true";
+  const indexingRequested = options.allowIndexing ?? String(process.env.WEBSITE_ALLOW_INDEXING || "false").toLowerCase() === "true";
+  const allowIndexing = indexingRequested && baseUrl === PRODUCTION_BASE_URL;
+  if (indexingRequested && !allowIndexing) console.error("[website] Indexing blocked: WEBSITE_BASE_URL must be https://klavierhaus.com");
+  const enforceCanonicalHost = options.enforceCanonicalHost ?? Boolean(process.env.RENDER);
   const erpClient = createErpClient({
     baseUrl: options.eventApiBaseUrl ?? process.env.ERP_PUBLIC_API_URL,
     timeoutMs: options.eventApiTimeoutMs ?? process.env.EVENT_API_TIMEOUT_MS,
@@ -1022,6 +1032,20 @@ function createApp(options = {}) {
   app.disable("x-powered-by");
   app.enable("strict routing");
   app.use(compression());
+  // Never redirect API requests, private preview tokens or platform health checks.
+  app.use((req, res, next) => {
+    const host = String(req.get("host") || "").toLowerCase().replace(/:\d+$/, "");
+    const excluded = /^\/(?:api|preview)(?:\/|$)/i.test(req.path) || req.path.toLowerCase() === "/health";
+    if (allowIndexing && PRODUCTION_ALIASES.has(host) && !excluded && ["GET", "HEAD"].includes(req.method)) {
+      const target = req.originalUrl;
+      if (!target.startsWith("/") || target.startsWith("//")) return res.status(400).type("text").send("Invalid request target");
+      return res.redirect(308, PRODUCTION_BASE_URL + target);
+    }
+    if (allowIndexing && enforceCanonicalHost && host !== "klavierhaus.com" && !PRODUCTION_ALIASES.has(host) && req.path.toLowerCase() !== "/health") {
+      return res.set("X-Robots-Tag", NO_INDEX).status(421).type("text").send("Misdirected Request");
+    }
+    next();
+  });
   app.use(express.urlencoded({ extended: false, limit: "16kb" }));
   app.use(express.json({ limit: "32kb" }));
   app.use((req, res, next) => {
@@ -1034,7 +1058,8 @@ function createApp(options = {}) {
     res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
     res.setHeader("Permissions-Policy", "camera=(self), microphone=(self), geolocation=(), payment=()");
     res.setHeader("Content-Security-Policy", `default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; img-src 'self' data: https:; style-src 'self' 'nonce-${nonce}'; script-src 'self' 'nonce-${nonce}' https://www.googletagmanager.com https://www.clarity.ms; connect-src 'self' https://www.google-analytics.com https://region1.google-analytics.com https://www.clarity.ms; frame-src https://www.google.com https://maps.google.com; font-src 'self'; form-action 'self' https://checkout.stripe.com mailto:`);
-    if (!allowIndexing) res.setHeader("X-Robots-Tag", "noindex, nofollow, noarchive");
+    if (!allowIndexing || /^\/(?:api|preview)(?:\/|$)/i.test(req.path) || req.path.toLowerCase() === "/health") res.setHeader("X-Robots-Tag", NO_INDEX);
+    if (/^\/preview(?:\/|$)/i.test(req.path)) res.setHeader("Cache-Control", "no-store");
     next();
   });
 
@@ -1052,6 +1077,7 @@ function createApp(options = {}) {
       version: VERSION,
       commit: String(process.env.RENDER_GIT_COMMIT || process.env.GIT_COMMIT_SHA || process.env.COMMIT_SHA || "unknown").trim() || "unknown",
       indexing: allowIndexing ? "enabled" : "disabled",
+      ...(indexingRequested && !allowIndexing ? { indexing_error: "INVALID_CANONICAL_DOMAIN" } : {}),
       erp_api: erpClient.configured ? "configured" : "not-configured"
     });
   });
@@ -1072,6 +1098,41 @@ function createApp(options = {}) {
       : "User-agent: *\nDisallow: /\n");
   });
 
+  let lastRouteRegistry = createRouteRegistry();
+  let verifiedRouteRegistry = !erpClient.configured;
+  // One request-scoped registry drives navigation, canonical, hreflang and sitemap.
+  app.use(async (req, res, next) => {
+    if (!["GET", "HEAD"].includes(req.method) || /^\/(?:api|preview)(?:\/|$)/i.test(req.path) || (!allowIndexing && req.path === "/sitemap.xml")) return next();
+    if (erpClient.configured) {
+      try {
+        const settings = await erpClient.pageSettings();
+        if (!settings?.routes) throw new Error("Missing route settings");
+        const candidate = createRouteRegistry(settings.routes);
+        if (candidate.errors.length) console.warn("[website] Ignored invalid CMS routes: " + candidate.errors.map(item => item.key + ":" + item.language).join(","));
+        if (candidate.errors.length) throw new Error("Invalid CMS route configuration");
+        lastRouteRegistry = candidate;
+        verifiedRouteRegistry = true;
+      } catch (error) {
+        console.warn("[website] CMS routes unavailable; using last known route registry");
+        if (!verifiedRouteRegistry) res.setHeader("X-Robots-Tag", NO_INDEX);
+        if (req.path === "/sitemap.xml") return res.set("Retry-After", "300").set("X-Robots-Tag", NO_INDEX).status(503).type("text").send("Route registry temporarily unavailable.");
+      }
+    }
+    const registry = lastRouteRegistry;
+    const requested = req.path;
+    const query = req.url.slice(requested.length);
+    const previous = registry.previous(requested);
+    if (previous && registry.get(previous.key, previous.language) !== requested) {
+      return res.redirect(308, registry.get(previous.key, previous.language) + query);
+    }
+    const resolved = registry.resolve(requested);
+    if (resolved) {
+      const bundled = routeDefinitions[resolved.key][resolved.language];
+      if (bundled !== requested) req.url = bundled + query;
+    }
+    return routeContext.run(registry, next);
+  });
+
   app.get("/sitemap.xml", async (_req, res) => {
     if (!allowIndexing) {
       res.status(404).type("text/plain").send("Not available while indexing is disabled.");
@@ -1080,16 +1141,18 @@ function createApp(options = {}) {
     const staticRoutes = Object.keys(routeDefinitions)
       .filter((key) => key !== "salon")
       .flatMap((key) => [getRoute(key, "en"), getRoute(key, "hu")]);
-    staticRoutes.push(...pianoBrands.flatMap((brand) => [pianoBrandPath(brand, "en"), pianoBrandPath(brand, "hu")]));
     const dynamicRoutes = [];
     if (erpClient.configured) {
       const feeds = await Promise.allSettled([
-        erpClient.showroomPianos("en"), erpClient.showroomPianos("hu"), erpClient.services("en"), erpClient.services("hu"), erpClient.artists("en"), erpClient.artists("hu")
+        erpClient.showroomPianos("en"), erpClient.showroomPianos("hu"), erpClient.services("en"), erpClient.services("hu"), erpClient.artists("en"), erpClient.artists("hu"), erpClient.pianoBrands()
       ]);
-      const values = feeds.map((result) => result.status === "fulfilled" && Array.isArray(result.value) ? result.value : []);
+      if (feeds.some(result => result.status !== "fulfilled" || !Array.isArray(result.value))) {
+        return res.set("Retry-After", "300").set("X-Robots-Tag", NO_INDEX).status(503).type("text").send("Catalogue feeds temporarily unavailable.");
+      }
+      const values = feeds.map(result => result.value);
       dynamicRoutes.push(...values[0].map((item) => showroomPath(item, "en")));
       dynamicRoutes.push(...values[1].map((item) => showroomPath(item, "hu")));
-      dynamicRoutes.push(...uniquePianoBrands(values[0]).flatMap((brand)=>[pianoBrandPath(brand,"en"),pianoBrandPath(brand,"hu")]));
+      dynamicRoutes.push(...uniquePianoBrands([...values[0], ...values[1]], values[6]).flatMap((brand)=>[pianoBrandPath(brand,"en"),pianoBrandPath(brand,"hu")]));
       dynamicRoutes.push(...values[2].map((item) => servicePath(item, "en")));
       dynamicRoutes.push(...values[3].map((item) => servicePath(item, "hu")));
       dynamicRoutes.push(...values[4].map((item) => artistPath(item, "en")));
@@ -1097,6 +1160,7 @@ function createApp(options = {}) {
     }
     const urls = [...new Set([...staticRoutes, ...dynamicRoutes])]
       .map((route) => `<url><loc>${escapeHtml(pageUrl(baseUrl, route))}</loc></url>`).join("");
+    res.setHeader("Cache-Control", "public, max-age=0, must-revalidate");
     res.type("application/xml").send(`<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls}</urlset>`);
   });
 
@@ -1184,30 +1248,12 @@ function createApp(options = {}) {
   });
 
 
-  // Resolve editable public page slugs before the canonical route handlers.
-  app.use(async (req, _res, next) => {
-    if (!erpClient.configured || req.path.startsWith("/api/") || req.path.startsWith("/assets/") || req.path === "/health") return next();
-    try {
-      const configured = await erpClient.pageSettings();
-      const routes = configured?.routes || {};
-      for (const [key, route] of Object.entries(routes)) {
-        const definition = routeDefinitions[key]; if (!definition) continue;
-        const language = req.path.startsWith("/hu/") ? "hu" : "en";
-        if (route[language] && route[language] === req.path && route[language] !== definition[language]) {
-          req.url = `${definition[language]}${req.url.slice(req.path.length)}`;
-          break;
-        }
-      }
-    } catch (_error) { /* bundled routes remain available when ERP is unreachable */ }
-    next();
-  });
-
-  app.get("/story",(_req,res)=>res.redirect(308,"/our"));
-  app.get("/hu/tortenetunk",(_req,res)=>res.redirect(308,"/hu/rolunk"));
+  app.get("/story",(req,res)=>res.redirect(308,getRoute("our","en")+req.url.slice(req.path.length)));
+  app.get("/hu/tortenetunk",(req,res)=>res.redirect(308,getRoute("our","hu")+req.url.slice(req.path.length)));
 
   // The former standalone consultation page is intentionally gone. Consultation is modal-only.
   app.all(["/private-consultation", "/hu/privat-konzultacio"], (_req, res) => {
-    res.status(410).type("text").send("This page has been permanently removed.");
+    res.set("X-Robots-Tag", NO_INDEX).status(410).type("text").send("This page has been permanently removed.");
   });
 
   app.get(["/pianos/:slug", "/hu/zongorak/:slug"], async (req, res, next) => {
@@ -1270,7 +1316,7 @@ function createApp(options = {}) {
     const route = findRoute(normalizedPath);
     if (!route) {
       const language = getLanguageFromPath(normalizedPath);
-      res.status(404).type("html").send(renderNotFound({
+      res.set("X-Robots-Tag", NO_INDEX).status(404).type("html").send(renderNotFound({
         language,
         baseUrl,
         allowIndexing,

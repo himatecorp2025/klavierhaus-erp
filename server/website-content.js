@@ -5,6 +5,7 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const { inspectImageFile } = require("./upload-middleware");
 const { pages, routeDefinitions, globalCopy } = require("../website/server/site-content");
+const { createRouteRegistry } = require("../website/server/seo-route-registry");
 const { defaultLandingSections, normalizeLandingSections } = require("./round8-domain");
 const { savedBrandOrder } = require("./website-display-order");
 const { brandRows,seedBrands } = require("./website-brand-registry");
@@ -384,6 +385,7 @@ function registerWebsiteContentRoutes(options) {
       const routes = { en: normalizeRoute(req.body?.en, current[pageKey]?.en), hu: normalizeRoute(req.body?.hu, current[pageKey]?.hu) };
       for (const [key, value] of Object.entries(current)) if (key !== pageKey && (value.en === routes.en || value.hu === routes.hu || value.en === routes.hu || value.hu === routes.en)) throw new Error("WEBSITE_ROUTE_ALREADY_USED");
       const before = current[pageKey]; current[pageKey] = routes;
+      if (createRouteRegistry(current).errors.length) throw new Error("INVALID_WEBSITE_ROUTE");
       db.prepare(`INSERT INTO app_settings(setting_key,setting_value,updated_by,updated_at) VALUES(?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value,updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP`).run(PAGE_ROUTE_SETTINGS_KEY, JSON.stringify(current), req.user.name || req.user.id);
       audit(req, "UPDATE_WEBSITE_ROUTE", "website", pageKey, before, routes, 1, "Public website route updated");
       res.json({ page_key: pageKey, routes });
