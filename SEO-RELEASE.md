@@ -24,7 +24,7 @@ The FLUP game project must not be used. Do not push or merge into develop, modif
 | 09 | Automated audit | LOCAL_PASS / LIVE_INDEXING_BLOCKED / PENDING_PRODUCTION |
 | 10 | Performance, scheduler and alerts | LOCAL_PASS / EXTERNAL_CONFIGURATION_UNVERIFIED / PENDING_PRODUCTION |
 | 11 | Dashboard, history, reports | LOCAL_PASS / EXTERNAL_CONFIGURATION_UNVERIFIED / PENDING_PRODUCTION |
-| 12 | Release gate, database backup, deploy and acceptance | PENDING |
+| 12 | Release gate, database backup, deploy and acceptance | RELEASE_CANDIDATE / CI_EVIDENCE_REQUIRED / PENDING_PRODUCTION |
 
 ## Round 02 acceptance
 
@@ -143,6 +143,16 @@ The FLUP game project must not be used. Do not push or merge into develop, modif
 - REPORT_WEEKLY and REPORT_MONTHLY bring the durable scheduler to 15 jobs. Daily due check for latest completed Monday-Sunday week/calendar month after the three-day lag. Six provider scope tasks (GSC date/query and GA4 for current/prior), one logical sync per claim, persisted continuation and idempotent scheduled snapshot. Skips already saved or disabled integrations; partial reports are explicit. No automatic backfill of all missed historical periods; manual custom reports remain available. Scheduler master gate unchanged until approved release.
 - Full local ERP regression 354/354, public website 26/26, earlier targeted SEO/report/runtime 55/55; after final audit inventory freshness check and chart readability improvements, final SEO/report targeted recheck 47/47. Actual local HTTP and Chrome tests with isolated provider fixtures, responsive five viewport sizes, authorization, exact periods, overlap deduplication, export, tamper detection, migration backup, scheduled continuation and restart. Schema/syntax/manifests/assets/HTTP assets/migration checks and git diff check passed; npm audit reported zero known vulnerabilities at check time. PWA cache v41. Evidence in seo-evidence/round11; chart values are fixtures, not production metrics. Two initial test fixture corrections (public_config_json and GA4 metricHeaders) were made. Existing customer conversation/outbox timer teardown warnings after test database close observed in earlier targeted execution; not failed tests, review at round 12 release gate.
 - No production writes, remote push, paid resource activation or AI. Final complete clean release regression, production backup/recovery, retention review, deployment, actual external credentials/observations and indexing correction remain round 12 acceptance gates.
+
+## Round 12 release candidate
+
+- Fixed customer automation, automation outbox and conversation inactivity timer ownership: background tasks now start with the actual HTTP listener, avoid overlapping work, stop future execution when the last owned listener closes, and expose an awaitable drain for existing work. No alteration to customer business rules. Added lifecycle and SQLite backup tests.
+- New scripts/seo-release-backup.js: SQLite online backup including committed WAL, private new directory, SHA-256/size/counts/integrity/FK verification, isolated restore rehearsal with exclusive destination and no live overwrite; read-only storage inventory. Full backup is separate from CMS restore. No automatic history deletion. Uploads and production secret/config recovery are separate prerequisites.
+- Exact baseline e09b41ceedb70632932d166244538b2b6898f3a2 schema upgrade smoke passed on isolated seeded fixture: 91 -> 120 tables including 29 SEO tables; user, client, piano, job, invoice, showroom and legacy SEO settings preserved; automatic pre-migration backup, idempotent restart, verified isolated full restore with matching SHA-256 and zero FK violations. Evidence: seo-evidence/round12/upgrade-smoke.log. New standalone unit tests 3/3 passed. Production database was not accessed.
+- SEO-MASTER-DOCUMENTATION.md provides the complete module, configuration, migration, backup/rollback, provider, scheduler, retention, authorization, security and manual acceptance runbook.
+- Release gate must be performed on the clean committed candidate with scripts/run-local-ci.ps1 -Runs 5 and retained evidence. The ledger records a candidate, not an asserted CI pass. CI result.json identifies the exact commit and hashes of each step.
+- Render connector listed one workspace but requires explicit workspace confirmation before services can be read. No production service/plan/auto-deploy/disk/secret configuration was verified, no production backup was created, and no remote push or production mutation is authorized before these checks. Existing develop remains e09b41c until release. Actual provider verification and public indexing correction remain mandatory.
+- No AI or paid services, no game project changes. Retention: preserve histories, report capacity, obtain approved policy before any purge. No database or credentials committed.
 
 ## Deployment checklist (after round 12)
 

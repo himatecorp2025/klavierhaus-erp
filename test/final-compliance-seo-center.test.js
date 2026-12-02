@@ -40,6 +40,7 @@ test.before(async()=>{
 });
 test.after(async()=>{
   if(server)await new Promise(resolve=>server.close(resolve));
+  await require("../server/index.js").stopBackgroundTasks();
   db?.close();
   fs.rmSync(temp,{recursive:true,force:true,maxRetries:5,retryDelay:200});
 });
@@ -1384,10 +1385,15 @@ test("ERP startServer launches and stops the durable scheduler without a browser
   db.prepare("UPDATE seo_scheduled_jobs SET enabled=0").run();
   db.prepare("UPDATE seo_scheduled_jobs SET enabled=1,next_run_at=? WHERE job_key='ALERT_RECONCILE'").run(new Date().toISOString());
   process.env.SEO_SCHEDULER_ENABLED="true";
-  running=require("../server/index.js").startServer(0);
+  const runtime=require("../server/index.js");
+  assert.ok(runtime.backgroundStatus().every(x=>!x.running&&!x.in_flight),"imported test app must not launch workers");
+  running=runtime.startServer(0);
   await waitFor(async()=>{const r=(await request("/api/seo/scheduler")).data;return r.process_running&&r.heartbeat_fresh&&r.jobs.find(j=>j.job_key==="ALERT_RECONCILE").last_status==="SUCCESS";},"ERP server scheduler execution");
   assert.ok(db.prepare("SELECT 1 FROM seo_job_runs WHERE job_key='ALERT_RECONCILE' AND status='SUCCESS'").get());
+  assert.ok(runtime.backgroundStatus().every(x=>x.running));
   await new Promise(resolve=>running.close(resolve));running=null;
+  await runtime.stopBackgroundTasks();
+  assert.ok(runtime.backgroundStatus().every(x=>!x.running&&!x.in_flight));
   assert.equal((await request("/api/seo/scheduler")).data.process_running,false);
  }finally{
   if(running)await new Promise(resolve=>running.close(resolve));

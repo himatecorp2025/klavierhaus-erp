@@ -38,6 +38,7 @@ const { registerWebsiteBackupResetRoutes } = require("./website-backup-reset");
 const { registerWebsiteConversationRoutes } = require("./website-conversations");
 const { registerNotificationCenterRoutes } = require("./notification-center");
 const { createAutomationOutbox } = require("./automation-outbox");
+const { createBackgroundTask } = require("./background-task");
 const { createWorkshopPayments } = require("./workshop-payments");
 const { createCustomerAutomation } = require("./customer-automation");
 const { createInventoryService,registerInventoryRoutes } = require("./inventory");
@@ -570,12 +571,8 @@ workshopPayments=createWorkshopPayments({
 });
 workshopPayments.registerPublicRoutes(app);
 const customerAutomation=createCustomerAutomation({db,transactionalEmail,automationOutbox});
-const customerAutomationTimer=setInterval(()=>{try{customerAutomation.sweep();}catch(error){console.warn("[CUSTOMER-AUTOMATION]",error.message);}},30*60*1000);
-customerAutomationTimer.unref?.();
-setTimeout(()=>{try{customerAutomation.sweep();}catch(error){console.warn("[CUSTOMER-AUTOMATION]",error.message);}},2000).unref?.();
-const automationTimer=setInterval(()=>{void automationOutbox.processDue(20).catch(error=>console.warn("[AUTOMATION-OUTBOX]",error.message));},60000);
-automationTimer.unref?.();
-setTimeout(()=>{void automationOutbox.processDue(20).catch(error=>console.warn("[AUTOMATION-OUTBOX]",error.message));},1000).unref?.();
+const customerAutomationTask=createBackgroundTask({name:"CUSTOMER-AUTOMATION",run:()=>customerAutomation.sweep(),intervalMs:30*60*1000,initialDelayMs:2000,isAvailable:()=>db.open});
+const automationTask=createBackgroundTask({name:"AUTOMATION-OUTBOX",run:()=>automationOutbox.processDue(20),intervalMs:60000,initialDelayMs:1000,isAvailable:()=>db.open});
 app.use("/api/public/website-contact-leads",(req,res,next)=>{
   if(req.method!=="POST")return next();
   const originalJson=res.json.bind(res);
@@ -627,7 +624,7 @@ const websitePlatform=registerWebsitePlatformRoutes({
   websiteBaseUrl:process.env.WEBSITE_BASE_URL||"https://klavierhaus-home.onrender.com",
   transactionalEmail,env:process.env,notifications:notificationCenter,isSuspended:()=>serviceSuspension.isSuspended()
 });
-registerWebsiteConversationRoutes({
+const conversationRuntime=registerWebsiteConversationRoutes({
   app,db,auth,permit,customerConversationUpload,uploadDir:UPLOAD_DIR,notifications:notificationCenter,transactionalEmail,
   websiteBaseUrl:process.env.WEBSITE_BASE_URL||"https://klavierhaus-home.onrender.com",env:process.env
 });
@@ -639,10 +636,25 @@ app.use((err,req,res,next)=>{
   res.status(500).json({error:"INTERNAL_SERVER_ERROR"});
 });
 
+const backgroundTasks=[customerAutomationTask,automationTask,conversationRuntime.inactivityTask];
+const runtimeListeners=new Set();
+function stopBackgroundTasks(){
+  websitePlatform.seoRuntime.scheduler.stop();
+  return Promise.all(backgroundTasks.map(task=>task.stop())).then(()=>undefined);
+}
 function startServer(port=PORT){
-  const server=app.listen(port,()=>{console.log(`Klavierhaus ERP six-module compliance build listening on :${port}`);websitePlatform.seoRuntime.scheduler.start();});
-  server.once("close",()=>websitePlatform.seoRuntime.scheduler.stop());return server;
+  const server=app.listen(port,()=>{
+    runtimeListeners.add(server);
+    console.log(`Klavierhaus ERP six-module compliance build listening on :${server.address().port}`);
+    for(const task of backgroundTasks)task.start();
+    websitePlatform.seoRuntime.scheduler.start();
+  });
+  server.once("close",()=>{
+    runtimeListeners.delete(server);
+    if(!runtimeListeners.size)void stopBackgroundTasks();
+  });
+  return server;
 }
 if(require.main===module)startServer();
 
-module.exports={app,db,startServer};
+module.exports={app,db,startServer,stopBackgroundTasks,backgroundStatus:()=>backgroundTasks.map(task=>task.status())};
