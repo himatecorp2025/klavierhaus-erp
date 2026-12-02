@@ -67,6 +67,7 @@ function v6MobileMenuIconSvg(kind){
     finance:'<circle cx="12" cy="12" r="8.5"/><path d="M15 8.5h-4a2 2 0 0 0 0 4h2a2 2 0 0 1 0 4H9M12 6v12"/>',
     documents:'<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h5M9 12h6M9 16h6"/>',
     cms:'<path d="M12 3a9 9 0 1 0 0 18h1.2a1.8 1.8 0 0 0 0-3.6h-.8a1.8 1.8 0 0 1 0-3.6H15a6 6 0 0 0 6-6c0-2.7-3.6-4.8-9-4.8Z"/><circle cx="7.5" cy="9" r=".8"/><circle cx="10" cy="6.5" r=".8"/><circle cx="14" cy="6.5" r=".8"/><circle cx="17" cy="9" r=".8"/>',
+    seo:'<circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5M7 12l2-2 2 1 3-4"/>',
     profile:'<circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/>',
     settings:'<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-2.83 2.83-.06-.06a1.7 1.7 0 0 0-1.88-.34 1.7 1.7 0 0 0-1.03 1.56V21h-4v-.08A1.7 1.7 0 0 0 8.97 19.4a1.7 1.7 0 0 0-1.88.34l-.06.06-2.83-2.83.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.52-1.03H3v-4h.08A1.7 1.7 0 0 0 4.6 8.97a1.7 1.7 0 0 0-.34-1.88l-.06-.06L7.03 4.2l.06.06a1.7 1.7 0 0 0 1.88.34A1.7 1.7 0 0 0 10 3.08V3h4v.08a1.7 1.7 0 0 0 1.03 1.52 1.7 1.7 0 0 0 1.88-.34l.06-.06 2.83 2.83-.06.06a1.7 1.7 0 0 0-.34 1.88 1.7 1.7 0 0 0 1.52 1.03H21v4h-.08A1.7 1.7 0 0 0 19.4 15Z"/>'
   };
@@ -81,6 +82,7 @@ function v6OpenMore(){
     <button class="mobile-more-card" type="button" data-nav="finance">${v6MobileMenuIconSvg("finance")}<strong>${tr("Finance","Pénzügy")}</strong></button>
     <button class="mobile-more-card" type="button" data-nav="documents">${v6MobileMenuIconSvg("documents")}<strong>${tr("Documents","Dokumentumok")}</strong></button>
     <button class="mobile-more-card" type="button" data-nav="cms">${v6MobileMenuIconSvg("cms")}<strong>${tr("Website CMS","Weboldal CMS")}</strong></button>
+    ${seoCanAccess()?`<button class="mobile-more-card" type="button" data-nav="seo">${v6MobileMenuIconSvg("seo")}<strong>${tr("SEO Center","SEO központ")}</strong></button>`:""}
     <button class="mobile-more-card" type="button" data-nav="profile">${v6MobileMenuIconSvg("profile")}<strong>${tr("Profile","Profil")}</strong></button>
     <button class="mobile-more-card" type="button" data-nav="settings">${v6MobileMenuIconSvg("settings")}<strong>${tr("Settings","Beállítások")}</strong></button>
     ${admin?`<button class="mobile-more-card" type="button" data-nav="system_integrations">${v6MobileMenuIconSvg("settings")}<strong>${tr("System Activation & Integrations","Rendszeraktiválás és integrációk")}</strong></button>`:""}`;

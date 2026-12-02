@@ -14,7 +14,7 @@ const state={
   cmsPages:[],cmsPage:"home",cmsLanguage:"en",cmsDraft:{},landing:[],clockTimer:null,
   notifications:[],notificationPreferences:null,notificationTimer:null,notificationSource:null,notificationReconnectTimer:null,notificationSeen:new Set(),notificationInitialized:false,notificationUiBound:false,staffSkills:[],workProfiles:[],milestone:null,pendingDeepLinkParams:null
 };
-const activeViews=new Set(["milestone","workshop","messenger","planned","intake","master","finance","documents","cms","profile","settings","system_integrations"]);
+const activeViews=new Set(["milestone","workshop","messenger","planned","intake","master","finance","documents","cms","profile","settings","system_integrations","seo"]);
 const tr=(en,hu)=>state.language==="hu"?hu:en;
 const initials=name=>String(name||"KH").split(/\s+/).filter(Boolean).slice(0,2).map(part=>part[0]).join("").toUpperCase();
 const roleLabel=role=>role==="WORKER"?tr("Technician","Technikus"):role==="SUPERADMIN"?tr("Super Admin","Szuperadmin"):role==="ADMIN"?tr("Admin","Admin"):role==="MANAGER"?tr("Manager","Menedzser"):role||"";
@@ -27,7 +27,7 @@ const chromeText={
   account_activation:["ACCOUNT ACTIVATION","FIÓK AKTIVÁLÁS"],confirm_login:["Confirm your login","Erősítsd meg a belépést"],
   six_digit_code:["6-digit code","6 jegyű kód"],activate:["Activate","Aktiválás"],resend_code:["Send a new code","Új kód küldése"],back_to_login:["Back to login","Vissza a belépéshez"],
   nav_workshop:["Workshop & Calendar","Műhely & Naptár"],nav_intake:["Intake","Igényfelmérés"],nav_messenger:["Messenger","Messenger"],nav_planned:["Planned Jobs","Tervezett munkák"],
-  nav_master:["Master Data","Törzsadatok"],nav_finance:["Finance","Pénzügy"],nav_documents:["Documents","Dokumentumok"],nav_cms:["Website CMS","Weboldal CMS"],
+  nav_master:["Master Data","Törzsadatok"],nav_finance:["Finance","Pénzügy"],nav_documents:["Documents","Dokumentumok"],nav_cms:["Website CMS","Weboldal CMS"],nav_seo:["SEO Center","SEO központ"],
   mobile_workshop:["Workshop","Műhely"],mobile_messenger:["Messenger","Messenger"],mobile_planned:["Planned","Tervezett"],mobile_intake:["Intake","Igény"],mobile_master:["Master","Törzs"],
   mobile_finance:["Finance","Pénzügy"],mobile_more:["More","Továbbiak"],mobile_profile:["Profile","Profil"],new_york_time:["New York time","New York-i idő"]
 };
@@ -44,6 +44,7 @@ function applyChromeLanguage(){
   updateNewYorkClock();
 }
 function setLanguage(language,{save=true}={}){
+  if(typeof seoCenterState!=="undefined"&&state.view==="seo"&&seoCenterState.saving)return;
   state.language=language==="hu"?"hu":"en";
   localStorage.setItem("kh_language",state.language);
   if(state.user)state.user.language_preference=state.language;
@@ -225,6 +226,7 @@ function routeFreshSessionHome(){
   history.replaceState({},"","#"+state.view);
 }
 function clearSession(){
+  if(typeof seoResetSession==="function")seoResetSession();
   clearApiMemoryCache();apiInflightGets.clear();
   state.token="";state.user=null;sessionStorage.removeItem("kh_token");sessionStorage.removeItem("kh_user");
   clearInterval(state.notificationTimer);state.notificationTimer=null;clearTimeout(state.notificationReconnectTimer);state.notificationReconnectTimer=null;state.notificationSource?.close?.();state.notificationSource=null;state.notifications=[];state.notificationInitialized=false;state.notificationSeen=new Set();updateAppBadge(0);closeNotificationDrawer();
@@ -255,6 +257,7 @@ function showApp(){
   $("#profileInitials").textContent=initials(state.user?.name);
   const avatar=$("#profileAvatarImage");if(avatar){if(state.user?.profile_image_url){avatar.src=state.user.profile_image_url;avatar.hidden=false;$("#profileInitials").hidden=true;}else{avatar.hidden=true;$("#profileInitials").hidden=false;}}
   const welcome=$("#headerWelcome");if(welcome)welcome.textContent=tr(`Welcome to the Klavierhaus System, ${state.user?.name||""}.`,`Üdvözöllek a Klavierhaus rendszerében, ${state.user?.name||""}.`);
+  $$("[data-seo-admin-nav]").forEach(node=>node.classList.toggle("hidden",!seoCanAccess()));
   startNewYorkClock();initNotificationCenter();
 }
 function notificationText(row,field){
@@ -429,7 +432,7 @@ async function loadBranding(){
 }
 function syncNavigationState(view=state.view){
   $$(".nav-item[data-nav],.mobile-nav [data-nav]").forEach(button=>button.classList.toggle("active",button.dataset.nav===view));
-  $("#mobileMoreButton")?.classList.toggle("active",["planned","finance","documents","cms","profile"].includes(view));
+  $("#mobileMoreButton")?.classList.toggle("active",["planned","finance","documents","cms","profile","seo"].includes(view));
 }
 async function masterSaveCurrentInlineForm({renderAfter=false}={}){
   const clientForm=$("#clientInlineForm"),pianoForm=$("#pianoInlineForm");
@@ -493,6 +496,8 @@ function viewHistoryUrl(view){return `${location.pathname}#${encodeURIComponent(
 async function navTo(view){
   if(view==="milestone"&&window.innerWidth<700)view="workshop";
   if(!activeViews.has(view))return;
+  if(view==="seo"&&!seoCanAccess())return;
+  if(state.view==="seo"&&view!=="seo"&&!seoConfirmDiscard())return;
   if(state.view==="master"&&view!=="master"&&!(await masterConfirmDiscard()))return;
   state.pendingDeepLinkParams=null;
   state.view=view;history.replaceState({},"",viewHistoryUrl(view));
@@ -526,6 +531,8 @@ async function notificationNavigate(row){
   let url;try{url=new URL(row.action_url,location.origin);}catch(_error){return;}
   const view=url.searchParams.get("view");
   if(view&&activeViews.has(view)){
+    if(view==="seo"&&!seoCanAccess())return;
+    if(state.view==="seo"&&view!=="seo"&&!seoConfirmDiscard())return;
     history.replaceState({},"",url.pathname+url.search+url.hash);consumeDeepLink();closeNotificationDrawer({restoreFocus:false});await renderView();return;
   }
   if(url.hash&&activeViews.has(url.hash.slice(1))){closeNotificationDrawer({restoreFocus:false});await navTo(url.hash.slice(1));}
@@ -536,8 +543,8 @@ function bindNavigation(){
     if(!button||button.disabled)return;
     event.preventDefault();void navTo(button.dataset.nav);
   });
-  window.addEventListener("hashchange",async()=>{const view=location.hash.slice(1);if(activeViews.has(view)){if(state.view==="master"&&view!=="master"&&!(await masterConfirmDiscard())){history.replaceState({},"",viewHistoryUrl(state.view));return;}state.view=view;void renderView();}});
-  window.addEventListener("beforeunload",event=>{if(state.masterDirty){event.preventDefault();event.returnValue="";}});
+  window.addEventListener("hashchange",async()=>{const view=location.hash.slice(1);if(activeViews.has(view)){if((view==="seo"&&!seoCanAccess())||(state.view==="seo"&&view!=="seo"&&!seoConfirmDiscard())){history.replaceState({},"",viewHistoryUrl(state.view));return;}if(state.view==="master"&&view!=="master"&&!(await masterConfirmDiscard())){history.replaceState({},"",viewHistoryUrl(state.view));return;}state.view=view;void renderView();}});
+  window.addEventListener("beforeunload",event=>{if(state.masterDirty||(typeof seoDirty==="function"&&seoDirty())){event.preventDefault();event.returnValue="";}});
   $("#languageToggle")?.addEventListener("click",()=>setLanguage(state.language==="en"?"hu":"en"));
 }
 function loading(){return `<div class="loading">${tr("Loading…","Betöltés…")}</div>`;}
@@ -609,6 +616,7 @@ async function renderView(){
     else if(state.view==="finance")await renderFinance();
     else if(state.view==="documents")await renderDocuments();
     else if(state.view==="cms")await renderCms();
+    else if(state.view==="seo")await renderSeoCenter();
     else if(state.view==="profile")await renderProfile();
     else if(state.view==="settings")await renderSettings();
     else if(state.view==="system_integrations")await renderSystemIntegrations();

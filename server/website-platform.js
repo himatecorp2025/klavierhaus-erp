@@ -4,6 +4,7 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { inspectImageFile } = require("./upload-middleware");
+const { registerSeoCenter } = require("./seo-center");
 
 const { SAMPLE_VERSION_KEY } = require("./sample-content");
 const { createIntegrationCipher, saveIntegrationProvider, getIntegrationProvider, testIntegrationProvider } = require("./system-integrations");
@@ -133,6 +134,7 @@ function registerWebsitePlatformRoutes(options) {
     erpBaseUrl = "", websiteBaseUrl = "", transactionalEmail, env = process.env
   } = options;
   const admin = permit("ADMIN");
+  registerSeoCenter({ app, db, auth, permit, audit, env, normalizeSeoSettings });
   const baseUrl = String(erpBaseUrl || "").replace(/\/$/, "");
   const publicWebsiteUrl = String(websiteBaseUrl || "").replace(/\/$/, "");
   const sampleAsset = (fileName) => `${publicWebsiteUrl}/assets/media/${fileName}`;

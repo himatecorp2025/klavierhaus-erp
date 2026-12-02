@@ -15,7 +15,7 @@ The FLUP game project must not be used. Do not push or merge into develop, modif
 | --- | --- | --- |
 | 01 | Local repo isolation, baseline, backup Git ref | LOCAL_PASS (production DB backup required before migration) |
 | 02 | Production indexing guard, canonical host, robots, sitemap, route registry | LOCAL_PASS / PENDING_PRODUCTION |
-| 03 | SEO Control Center | PENDING |
+| 03 | SEO Control Center | LOCAL_PASS / PENDING_PRODUCTION |
 | 04 | Global/page keyword management | PENDING |
 | 05 | Page SEO, CMS and historical URL redirects | PENDING |
 | 06 | Google integrations | PENDING |
@@ -37,6 +37,16 @@ The FLUP game project must not be used. Do not push or merge into develop, modif
 - New CMS routes must be safe, localized and unique, and cannot shadow reserved endpoints or dynamic catalog namespaces. Previously configured arbitrary intermediate slugs will require persistent redirect history in round 05.
 - Existing route fallback is preserved; sitemap responds 503 instead of publishing a misleading partial feed during upstream errors.
 - No production database writes or migration were needed for round 02.
+
+## Round 03 acceptance
+
+- Dedicated administrator-only SEO Center in the existing desktop sidebar and mobile More menu; existing ERP authentication, session, language, light/dark theme, and PWA caching reused.
+- All twelve planned navigation sections are registered. Overview, Keywords, Page SEO (basic per-page targets and CMS link), and Integrations (stored status) have actual API connections. Other sections explicitly show their assigned development round until implemented; no fabricated metrics.
+- New authenticated no-store endpoints: GET /api/seo/overview, GET /api/seo/settings, PATCH /api/seo/settings. Same app_settings website_seo_settings storage as the legacy marketing API. Scoped edits, 40 phrases per language/120 characters, revision conflict 409, audit log and public readback. The legacy story key remains compatible with the public Our page. Rich keyword model, bulk management and priority algorithm follow in round 04.
+- Keyword management uses the existing ADMIN-or-SUPERADMIN backend permission. External provider credential changes retain their original permissions; the SEO Center does not activate or reveal provider secrets.
+- New SEO suite: 5/5, including actual isolated ERP + Chrome test at 1440, 1024, 768, 390 and 320 px viewport widths. Verified save, readback, localization, theme, mobile navigation, missing-data state and unauthorized deep-link denial. Fixture DB only; screenshots saved in seo-evidence/round03.
+- Related ERP regression suite: 41/41; public website regression suite: 25/25; schema/syntax and manifests passed. Full five-run release gate remains round 12.
+- No production configuration, data, paid service or remote branch was modified.
 
 ## Deployment checklist (after round 12)
 

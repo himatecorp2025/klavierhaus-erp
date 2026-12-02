@@ -1,0 +1,167 @@
+"use strict";
+
+const assert=require("node:assert/strict");
+const test=require("node:test");
+const fs=require("node:fs");
+const path=require("node:path");
+const os=require("node:os");
+const {spawn,spawnSync}=require("node:child_process");
+const bcrypt=require("bcryptjs");
+const jwt=require("jsonwebtoken");
+const Database=require("better-sqlite3");
+const root=path.resolve(__dirname,"..");
+const temp=fs.mkdtempSync(path.join(os.tmpdir(),"kh-seo-center-"));
+const env={...process.env,DB_PATH:path.join(temp,"test.sqlite"),BACKUP_DIR:path.join(temp,"backups"),UPLOAD_DIR:path.join(temp,"uploads"),
+  JWT_SECRET:"local-seo-test-secret-abcdefghijklmnopqrstuvwxyz",NODE_ENV:"test",WEBSITE_BASE_URL:"https://website.example.test",
+  APP_BASE_URL:"https://erp.example.test",STRIPE_SECRET_KEY:"",STRIPE_WEBHOOK_SECRET:"",RESEND_API_KEY:"",EMAIL_FROM:"",
+  GOOGLE_CLIENT_ID:"",GOOGLE_CLIENT_SECRET:"",SYSTEM_INTEGRATION_ENCRYPTION_KEY:"local-fixture-encryption-key-1234567890"};
+for(const [key,value] of Object.entries(env))process.env[key]=String(value);
+let server,db,origin;
+const token=id=>jwt.sign({id,session_version:0},env.JWT_SECRET,{expiresIn:"10m"});
+const admin=token("SEO-ADMIN"),worker=token("SEO-WORKER"),manager=token("SEO-MANAGER"),superadmin=token("SEO-SUPER");
+
+async function request(url,{auth=admin,method="GET",body}={}){
+  const res=await fetch(origin+url,{method,headers:{...(auth?{Authorization:"Bearer "+auth}:{}),...(body?{"Content-Type":"application/json"}:{})},...(body?{body:JSON.stringify(body)}:{})});
+  const data=await res.json();
+  return {status:res.status,data,headers:res.headers};
+}
+test.before(async()=>{
+  const init=spawnSync(process.execPath,[path.join(root,"server","init-db.js")],{cwd:root,env,encoding:"utf8"});
+  assert.equal(init.status,0,init.stdout+"\n"+init.stderr);
+  const seed=new Database(env.DB_PATH);
+  const insert=seed.prepare("INSERT INTO users(id,name,email,contact_email,password_hash,role,status,hidden_user,is_superadmin,session_version,calendar_color) VALUES(?,?,?,?,?,?,'Active',?,?,0,'#1f5eff')");
+  for(const [id,role,superflag] of [["SEO-ADMIN","ADMIN",0],["SEO-WORKER","WORKER",0],["SEO-MANAGER","MANAGER",0],["SEO-SUPER","ADMIN",1]]){
+    insert.run(id,id,id.toLowerCase()+"@example.test",id.toLowerCase()+"@example.test",bcrypt.hashSync("LocalSeoFixture!",4),role,superflag,superflag);
+  }
+  seed.close();
+  const app=require("../server/index.js");db=app.db;server=app.app.listen(0,"127.0.0.1");
+  await new Promise(resolve=>server.once("listening",resolve));
+  origin="http://127.0.0.1:"+server.address().port;
+});
+test.after(async()=>{
+  if(server)await new Promise(resolve=>server.close(resolve));
+  db?.close();
+  fs.rmSync(temp,{recursive:true,force:true,maxRetries:5,retryDelay:200});
+});
+
+test("SEO Center is protected by real authentication and administrator authorization",async()=>{
+  for(const url of ["/api/seo/overview","/api/seo/settings"]){
+    assert.equal((await request(url,{auth:null})).status,401);
+    assert.equal((await request(url,{auth:worker})).status,403);
+    assert.equal((await request(url,{auth:manager})).status,403);
+    assert.equal((await request(url,{auth:superadmin})).status,200);
+    const ok=await request(url);assert.equal(ok.status,200);assert.equal(ok.headers.get("cache-control"),"no-store");
+  }
+  const get=await request("/api/seo/settings");
+  const body={scope:"global",revision:get.data.revision,en:["unauthorized"],hu:[],enabled:true};
+  assert.equal((await request("/api/seo/settings",{auth:worker,method:"PATCH",body})).status,403);
+  assert.equal((await request("/api/seo/settings",{auth:null,method:"PATCH",body})).status,401);
+});
+test("overview exposes actual configuration counts and null for unmeasured statistics",async()=>{
+  const {status,data}=await request("/api/seo/overview");assert.equal(status,200);
+  assert.equal(data.counts.static_page_pairs,12);
+  assert.equal(data.integrations.length,4);
+  assert.equal(data.measurements.clicks,null);assert.equal(data.measurements.indexed_urls,null);
+  assert.equal(data.measurements.status,"NOT_MEASURED");
+  for(const row of data.integrations){assert.equal(Object.hasOwn(row,"config"),false);assert.equal(Object.hasOwn(row,"encrypted_secret"),false);}
+});
+test("scoped settings save preserves other pages, deduplicates, validates, detects stale revisions and updates public API",async()=>{
+  const initial=(await request("/api/seo/settings")).data;
+  assert.equal(initial.pages.length,12);assert.equal(initial.pages.find(p=>p.key==="our").keyword_key,"story");
+  const global={scope:"global",revision:initial.revision,enabled:true,en:["Piano tuning NYC","piano tuning nyc","Steinway restoration"],hu:["Zongorahangolás"]};
+  const save=await request("/api/seo/settings",{method:"PATCH",body:global});
+  assert.equal(save.status,200);assert.deepEqual(save.data.global_keywords_en,["Piano tuning NYC","Steinway restoration"]);assert.notEqual(save.data.revision,initial.revision);
+  assert.equal((await request("/api/seo/settings",{method:"PATCH",body:global})).status,409);
+  const bad={scope:"page",revision:save.data.revision,page_key:"our",en:Array(41).fill("a"),hu:[]};
+  assert.equal((await request("/api/seo/settings",{method:"PATCH",body:bad})).status,400);
+  const page=await request("/api/seo/settings",{method:"PATCH",body:{scope:"page",revision:save.data.revision,page_key:"our",en:["Private piano atelier"],hu:["Zongoraműhely"]}});
+  assert.equal(page.status,200);assert.deepEqual(page.data.page_keywords_en.story,["Private piano atelier"]);
+  assert.deepEqual(page.data.global_keywords_en,save.data.global_keywords_en);
+  const pub=(await request("/api/public/website-seo",{auth:null})).data;
+  assert.deepEqual(pub.page_keywords_en.story,["Private piano atelier"]);assert.deepEqual(pub.global_keywords_hu,["Zongorahangolás"]);
+  assert.equal(Object.hasOwn(pub,"revision"),false);assert.equal(Object.hasOwn(pub,"updated_by"),false);
+  assert.ok(db.prepare("SELECT COUNT(*) n FROM audit_log WHERE module='marketing_seo' AND action='UPDATE'").get().n>=2);
+  assert.equal((await request("/api/seo/settings",{method:"PATCH",body:{scope:"page",revision:page.data.revision,page_key:"unknown",en:[],hu:[]}})).status,404);
+});
+test("SEO asset delivery and PWA shell include the same versioned module",async()=>{
+  for(const asset of ["/seo-center.js","/seo-center.css"]){
+    const res=await fetch(origin+asset);assert.equal(res.status,200);assert.match(res.headers.get("cache-control"),/no-cache/);await res.text();
+  }
+  const html=await(await fetch(origin+"/")).text(),sw=await(await fetch(origin+"/service-worker.js")).text();
+  assert.match(html,/data-nav="seo"/);assert.match(html,/src="\/seo-center\.js"/);assert.match(html,/href="\/seo-center\.css"/);
+  assert.match(sw,/"\/seo-center\.js","\/seo-center\.css"/);
+});
+
+const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+async function waitFor(fn,label,ms=12000){
+  const start=Date.now();let error;
+  while(Date.now()-start<ms){try{const result=await fn();if(result)return result;}catch(e){error=e;}await sleep(100);}
+  throw Error("Timeout: "+label+(error?" ("+error.message+")":""));
+}
+function chromePath(){
+  return [process.env.CHROME_PATH,path.join(process.env.ProgramFiles||"C:/Program Files","Google/Chrome/Application/chrome.exe"),path.join(process.env.LOCALAPPDATA||"C:/","Google/Chrome/Application/chrome.exe"),"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome","/usr/bin/google-chrome","/usr/bin/chromium","/usr/bin/chromium-browser"].find(x=>x&&fs.existsSync(x));
+}
+async function browserRun(fn){
+  const chrome=chromePath();assert.ok(chrome,"Chrome is required for SEO browser verification");
+  const dir=path.join(temp,"chrome-profile");fs.mkdirSync(dir,{recursive:true});
+  const child=spawn(chrome,["--headless=new","--disable-gpu","--no-first-run","--no-default-browser-check","--disable-background-networking","--disable-sync","--disable-component-update","--remote-debugging-port=0","--user-data-dir="+dir,"about:blank"],{stdio:"ignore",windowsHide:true});
+  let ws;
+  try{
+    const port=await waitFor(()=>{const file=path.join(dir,"DevToolsActivePort");return fs.existsSync(file)&&fs.readFileSync(file,"utf8").split(/\r?\n/)[0];},"Chrome DevTools port");
+    const page=await waitFor(async()=>{const tabs=await(await fetch("http://127.0.0.1:"+port+"/json/list")).json();return tabs.find(t=>t.type==="page");},"Chrome page");
+    ws=new WebSocket(page.webSocketDebuggerUrl);
+    await new Promise((resolve,reject)=>{ws.addEventListener("open",resolve,{once:true});ws.addEventListener("error",reject,{once:true});});
+    let id=0;const pending=new Map(),errors=[];
+    ws.addEventListener("message",ev=>{const message=JSON.parse(ev.data);if(message.id){const entry=pending.get(message.id);if(!entry)return;pending.delete(message.id);clearTimeout(entry.timer);message.error?entry.reject(Error(message.error.message)):entry.resolve(message.result);}else if(message.method==="Runtime.exceptionThrown")errors.push(message.params.exceptionDetails.text+" "+(message.params.exceptionDetails.exception?.description||""));});
+    const send=(method,params={})=>new Promise((resolve,reject)=>{const key=++id;const timer=setTimeout(()=>{pending.delete(key);reject(Error("CDP timeout "+method));},12000);pending.set(key,{resolve,reject,timer});ws.send(JSON.stringify({id:key,method,params}));});
+    const evaluate=async expression=>{const r=await send("Runtime.evaluate",{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(r.exceptionDetails.exception?.description||r.exceptionDetails.text);return r.result.value;};
+    const wait=(expression,label)=>waitFor(()=>evaluate(expression),label);
+    await send("Runtime.enable");await send("Page.enable");
+    await fn({send,evaluate,wait,errors});
+    await send("Browser.close").catch(()=>{});
+  }finally{ws?.close();if(child.exitCode===null)await Promise.race([new Promise(resolve=>child.once("exit",resolve)),sleep(2000)]);if(child.exitCode===null)child.kill();await sleep(200);}
+}
+
+test("actual Chrome ERP: desktop/mobile navigation, bilingual theme, saved form, and unauthorized deep link",{timeout:60000},async()=>{
+  await browserRun(async({send,evaluate,wait,errors})=>{
+    const seed="if(location.origin==="+JSON.stringify(origin)+"){sessionStorage.setItem('kh_token',"+JSON.stringify(admin)+");localStorage.setItem('kh_language','en');}";
+    const added=await send("Page.addScriptToEvaluateOnNewDocument",{source:seed});
+    await send("Emulation.setDeviceMetricsOverride",{width:1440,height:900,deviceScaleFactor:1,mobile:false});
+    await send("Page.navigate",{url:origin+"/#seo"});
+    await wait("!!document.querySelector('.seo-metric')","admin overview");
+    assert.equal(await evaluate("document.querySelectorAll('[data-seo-tab]').length"),12);
+    assert.equal(await evaluate("document.querySelector('[data-seo-admin-nav]').classList.contains('hidden')"),false);
+    assert.ok(await evaluate("document.querySelector('#seoContent').innerText.includes('Not measured')"));
+    await evaluate("document.querySelector('[data-seo-tab=keywords]').click()");
+    await wait("!!document.querySelector('#seoSettingsForm')","keyword form");
+    await evaluate("(()=>{const e=document.querySelector('[name=en]');e.value='Browser verified piano phrase';e.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('#seoSave').click();return true})()");
+    await wait("!!document.querySelector('#seoSave')&&document.querySelector('#seoSave').disabled&&!seoCenterState.saving&&document.querySelector('[name=en]').value==='Browser verified piano phrase'","save and reload");
+    assert.deepEqual((await request("/api/seo/settings")).data.global_keywords_en,["Browser verified piano phrase"]);
+    await evaluate("document.querySelector('[data-seo-tab=pages]').click()");
+    await wait("!!document.querySelector('#seoPageSelect')","page editor");
+    await evaluate("(()=>{const e=document.querySelector('#seoPageSelect');e.value='our';e.dispatchEvent(new Event('change',{bubbles:true}));return true})()");
+    await wait("document.querySelector('[name=en]')?.value==='Private piano atelier'","old story key restored");
+    await evaluate("setLanguage('hu',{save:false})");
+    await wait("document.querySelector('#seoContent')?.innerText.includes('Oldalspecifikus kulcsszavak')","Hungarian localization");
+    await evaluate("v6ApplyTheme('light',{save:false})");
+    assert.equal(await evaluate("document.documentElement.dataset.theme"),"light");
+    for(const [width,height] of [[1440,900],[1024,768],[768,1024],[390,844],[320,720]]){
+      await send("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});await sleep(100);
+      assert.ok(await evaluate("(()=>{const e=document.querySelector('.seo-layout');return e&&e.getBoundingClientRect().width>0&&e.scrollWidth<=e.clientWidth+2})()"),"SEO layout overflow at "+width);
+    }
+    await send("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:1,mobile:false});
+    await evaluate("document.querySelector('#mobileMoreButton').click()");
+    await wait("!!document.querySelector('#mobileMoreGrid [data-nav=seo]')","mobile more SEO");
+    await evaluate("document.querySelector('#mobileMoreGrid [data-nav=seo]').click()");
+    assert.equal(await evaluate("state.view"),"seo");
+    const evidence=process.env.SEO_BROWSER_EVIDENCE;
+    if(evidence){fs.mkdirSync(evidence,{recursive:true});const snap=await send("Page.captureScreenshot",{format:"png"});fs.writeFileSync(path.join(evidence,"seo-mobile.png"),Buffer.from(snap.data,"base64"));await send("Emulation.setDeviceMetricsOverride",{width:1440,height:900,deviceScaleFactor:1,mobile:false});await evaluate("document.querySelector('[data-seo-tab=overview]').click()");await wait("!!document.querySelector('.seo-metric')","desktop screenshot");const desktop=await send("Page.captureScreenshot",{format:"png"});fs.writeFileSync(path.join(evidence,"seo-desktop.png"),Buffer.from(desktop.data,"base64"));}
+    await send("Page.removeScriptToEvaluateOnNewDocument",{identifier:added.identifier});
+    await send("Page.addScriptToEvaluateOnNewDocument",{source:"if(location.origin==="+JSON.stringify(origin)+"){sessionStorage.setItem('kh_token',"+JSON.stringify(worker)+");}"});
+    await send("Page.navigate",{url:origin+"/?view=seo#seo"});
+    await wait("state.user?.id==='SEO-WORKER'&&document.querySelector('#workspace').innerText.includes('Access denied')||state.user?.id==='SEO-WORKER'&&document.querySelector('#workspace').innerText.includes('Hozzáférés megtagadva')","worker deep link denial");
+    assert.equal(await evaluate("document.querySelector('[data-seo-admin-nav]').classList.contains('hidden')"),true);
+    assert.equal(await evaluate("!!document.querySelector('#seoSettingsForm')"),false);
+    assert.deepEqual(errors,[]);
+  });
+});

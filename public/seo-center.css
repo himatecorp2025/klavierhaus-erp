@@ -1,0 +1,36 @@
+/* SEO Management Center: scoped to the existing ERP theme. */
+.seo-layout{display:grid;grid-template-columns: minmax(180px,220px) minmax(0,1fr);gap:18px;align-items:start;min-width:0}
+.seo-tabs{display:grid;gap:4px;padding:8px;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);min-width:0}
+.seo-tab{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;border:1px solid transparent;border-radius:10px;background:transparent;color:var(--muted);text-align:left;min-height:44px;font-weight:650;font-size:13px}
+.seo-tab small{font-size:10px;opacity:.8;white-space:nowrap}
+.seo-tab:hover{background:var(--surface-2);color:var(--ink)}
+.seo-tab.active{background:var(--accent-soft);color:var(--accent);border-color:var(--accent)}
+.seo-tab:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.seo-content{display:grid;gap:16px;min-width:0}
+.seo-section{display:grid;gap:14px;padding:20px;border:1px solid var(--line);background:var(--surface);border-radius:var(--radius);min-width:0}
+.seo-section h2{font-size:18px;margin:0;color:var(--ink)}
+.seo-section p{margin:0;line-height:1.55;overflow-wrap:anywhere}
+.seo-help{color:var(--muted);font-size:13px}
+.seo-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:10px}
+.seo-metric{display:flex;flex-direction:column;justify-content:space-between;gap:8px;min-width:0;min-height:100px;border:1px solid var(--line);border-radius:12px;padding:13px;background:var(--surface-2);overflow-wrap:anywhere}
+.seo-metric span,.seo-metric small{color:var(--muted);font-size:12px}
+.seo-metric strong{font-size:27px;font-weight:700;font-variant-numeric:tabular-nums}
+.seo-provider-list{display:grid;gap:8px}
+.seo-provider{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;border:1px solid var(--line);border-radius:12px;padding:12px}
+.seo-provider>div{display:grid;gap:5px;min-width:0}
+.seo-provider small{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+.seo-status{display:inline-flex;align-items:center;justify-content:center;max-width:100%;width:fit-content;padding:6px 10px;border:1px solid currentColor;border-radius:999px;font-size:11px;font-weight:750;color:var(--muted);overflow-wrap:anywhere}
+.seo-status.good{color:var(--success)}
+.seo-status.bad,.seo-error{color:var(--danger)!important}
+.seo-editor-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.seo-editor-grid textarea{resize:vertical;min-height:160px;background:var(--surface);color:var(--ink);border-color:var(--line)}
+.seo-editor-grid small{color:var(--muted);font-size:12px}
+#seoSettingsForm{display:grid;gap:16px}
+.seo-checkbox{display:flex;align-items:center;gap:10px;font-size:14px}
+.seo-checkbox input{min-height:20px;height:20px;width:20px;flex:0 0 20px;accent-color:var(--accent)}
+.seo-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.seo-message:empty{display:none}
+.seo-message{font-size:13px}
+.seo-pending{align-content:start}
+@media(max-width:1024px){.seo-layout{grid-template-columns:minmax(0,1fr);gap:12px}.seo-tabs{display:flex;overflow-x:auto;max-width:100%;overscroll-behavior-inline:contain;scrollbar-width:thin}.seo-tab{flex:none;white-space:nowrap}.seo-section{padding:16px}}
+@media(max-width:600px){.seo-editor-grid{grid-template-columns:1fr}.seo-section{padding:12px}.seo-actions>button{flex:1 1 100%;min-width:0}.seo-provider{align-items:flex-start}.seo-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.seo-metric{padding:10px}.seo-metric strong{font-size:23px}}
