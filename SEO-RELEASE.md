@@ -45,7 +45,7 @@ The FLUP game project must not be used. Do not push or merge into develop, modif
 - New authenticated no-store endpoints: GET /api/seo/overview, GET /api/seo/settings, PATCH /api/seo/settings. Same app_settings website_seo_settings storage as the legacy marketing API. Scoped edits, 40 phrases per language/120 characters, revision conflict 409, audit log and public readback. The legacy story key remains compatible with the public Our page. Rich keyword model, bulk management and priority algorithm follow in round 04.
 - Keyword management uses the existing ADMIN-or-SUPERADMIN backend permission. External provider credential changes retain their original permissions; the SEO Center does not activate or reveal provider secrets.
 - New SEO suite: 5/5, including actual isolated ERP + Chrome test at 1440, 1024, 768, 390 and 320 px viewport widths. Verified save, readback, localization, theme, mobile navigation, missing-data state and unauthorized deep-link denial. Fixture DB only; screenshots saved in seo-evidence/round03.
-- Related ERP regression suite: 41/41; public website regression suite: 25/25; schema/syntax and manifests passed. Full five-run release gate remains round 12.
+- Related ERP regression suite: 41/41; PWA/cache contract suite: 44/44; public website regression suite: 25/25; schema/syntax and manifests passed. First complete ERP run: 292/294; two obsolete static assertions (sidebar icon count and sitemap brand feed expression) were updated to match the tested new behavior. Repeat full ERP suite: 294/294, no failures or skips. Full five-run release gate remains round 12.
 - No production configuration, data, paid service or remote branch was modified.
 
 ## Deployment checklist (after round 12)
