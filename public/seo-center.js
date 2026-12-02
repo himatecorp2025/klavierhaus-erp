@@ -178,7 +178,8 @@ async function renderSeoCenter() {
     }else{
       const data=await api("/api/seo/settings",{memoryCacheMs:0});if(!valid())return;
       const scope=tab[0]==="pages"?"page":"global";
-      host.innerHTML=seoEditorMarkup(data,scope);seoBindEditor(host,data,scope,valid);
+      host.innerHTML=seoEditorMarkup(data,scope)+(scope==="global"?seoKwCatalogMarkup():"");seoBindEditor(host,data,scope,valid);
+      if(scope==="global")seoBindKeywordCatalog(host,valid);
     }
   }catch(error){
     if(!valid())return;

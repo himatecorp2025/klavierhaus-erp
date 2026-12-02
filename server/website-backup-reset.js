@@ -12,7 +12,7 @@ const {defaultWebsiteDesignSettings,PAGE_ROUTE_SETTINGS_KEY,WEBSITE_DESIGN_SETTI
 
 const SNAPSHOT_VERSION=1;
 const TABLE_GROUPS=Object.freeze({
-  pages:["website_content_pages","website_content_versions","landing_sections"],
+  pages:["website_content_pages","website_content_versions","landing_sections","seo_keywords","seo_page_keywords","seo_keyword_metrics","seo_keyword_state"],
   collections:["website_artists","website_services","website_showroom_pianos","website_piano_brands","website_reviews"],
 });
 const PAGE_SETTING_KEYS=Object.freeze([PAGE_ROUTE_SETTINGS_KEY,"website_seo_settings",NAV_KEY,CONTACT_KEY]);
@@ -63,6 +63,10 @@ function buildSnapshot(db,{reason="",scope="all"}={}){
       website_content_pages:tableRows(db,"website_content_pages"),
       website_content_versions:tableRows(db,"website_content_versions"),
       landing_sections:tableRows(db,"landing_sections"),
+      seo_keywords:tableRows(db,"seo_keywords"),
+      seo_page_keywords:tableRows(db,"seo_page_keywords"),
+      seo_keyword_metrics:tableRows(db,"seo_keyword_metrics"),
+      seo_keyword_state:tableRows(db,"seo_keyword_state"),
       website_artists:tableRows(db,"website_artists"),
       website_services:tableRows(db,"website_services"),
       website_showroom_pianos:tableRows(db,"website_showroom_pianos"),
@@ -146,6 +150,10 @@ function restoreSnapshot(db,snapshot){
     seedBrands(db);
     insertRows(db,"website_reviews",tables.website_reviews||[]);
 
+    if(Array.isArray(tables.seo_keywords)){
+      for(const table of ["seo_keyword_metrics","seo_page_keywords","seo_keywords","seo_keyword_state"])if(tableExists(db,table))db.prepare("DELETE FROM "+table).run();
+      for(const table of ["seo_keywords","seo_page_keywords","seo_keyword_metrics","seo_keyword_state"])insertRows(db,table,tables[table]||[]);
+    }else if(tableExists(db,"seo_keyword_state"))db.prepare("DELETE FROM seo_keyword_state").run();
     replaceSettings(db,ALL_SETTING_KEYS,settings);
     restoreLinks(db,links);
     db.prepare(`INSERT INTO app_settings(setting_key,setting_value,updated_by,updated_at) VALUES('branding_version',?,'RESTORE',CURRENT_TIMESTAMP)
@@ -163,6 +171,7 @@ function resetPages(db){
   const insert=db.prepare("INSERT INTO landing_sections(section_key,is_active,order_index) VALUES(?,?,?)");
   for(const row of defaultLandingSections())insert.run(row.section_key,row.is_active,row.order_index);
   for(const key of PAGE_SETTING_KEYS)db.prepare("DELETE FROM app_settings WHERE setting_key=?").run(key);
+  if(tableExists(db,"seo_keyword_state"))db.prepare("DELETE FROM seo_keyword_state").run();
 }
 function resetCollections(db,{userId=null,websiteBaseUrl=""}={}){
   for(const table of ["website_reviews","website_showroom_pianos","website_piano_brands","website_services","website_artists"])if(tableExists(db,table))db.prepare(`DELETE FROM "${table}"`).run();

@@ -88,7 +88,7 @@ function seoKeywords({ seoConfig, key, language, page = null, title = "", descri
   if (!config.enabled) return [];
   const seoKey=key==="our"?"story":key;
   const pageKeywords = language === "hu" ? (config.page_keywords_hu?.[key]||config.page_keywords_hu?.[seoKey]) : (config.page_keywords_en?.[key]||config.page_keywords_en?.[seoKey]);
-  const configured = [...(language === "hu" ? config.global_keywords_hu : config.global_keywords_en), ...(Array.isArray(pageKeywords) ? pageKeywords : [])];
+  const configured = [...(Array.isArray(pageKeywords) ? pageKeywords : []), ...(language === "hu" ? config.global_keywords_hu : config.global_keywords_en)];
   const sectionText = Array.isArray(page?.sections) ? page.sections.flatMap((section) => [section?.title, section?.intro, ...(Array.isArray(section?.body) ? section.body : [section?.body])]) : [];
   return normalizedSeoKeywords([...configured, ...derivedSeoKeywords([title, description, page?.hero?.title, page?.hero?.lead, ...sectionText], language)]).slice(0, 32);
 }
@@ -910,8 +910,8 @@ function renderPianoBrandPage({ brand, items, language, baseUrl, allowIndexing, 
   const hero=pageOverride?.hero||{};
   const cta=pageOverride?.cta||(Array.isArray(pageOverride?.sections)?pageOverride.sections.find(section=>section?.type==="cta"):null)||{};
   const keywords = normalizedSeoKeywords([
-    ...seoKeywords({ seoConfig, key: "pianos", language, title, description }),
-    ...seoKeywords({ seoConfig, key: brand.slug, language, title, description })
+    ...seoKeywords({ seoConfig, key: brand.slug, language, title, description }),
+    ...seoKeywords({ seoConfig, key: "pianos", language, title, description })
   ]).slice(0, 32);
   const itemList = {
     "@context": "https://schema.org",

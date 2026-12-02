@@ -1720,3 +1720,57 @@ CREATE TABLE IF NOT EXISTS document_archive (
 );
 CREATE INDEX IF NOT EXISTS idx_document_archive_category_time ON document_archive(category,archived_at DESC);
 CREATE INDEX IF NOT EXISTS idx_document_archive_entity ON document_archive(entity_type,entity_id);
+
+
+-- SEO 2.0 keyword catalogue; app_settings.website_seo_settings is the
+-- backward-compatible, transactional public projection of the assignments.
+CREATE TABLE IF NOT EXISTS seo_keywords (
+  id TEXT PRIMARY KEY,
+  phrase TEXT NOT NULL CHECK(length(phrase) BETWEEN 1 AND 120),
+  phrase_key TEXT NOT NULL,
+  language TEXT NOT NULL CHECK(language IN ('en','hu')),
+  country TEXT NOT NULL DEFAULT '',
+  region TEXT NOT NULL DEFAULT '',
+  region_key TEXT NOT NULL DEFAULT '',
+  category TEXT NOT NULL DEFAULT '',
+  intent TEXT NOT NULL DEFAULT 'UNKNOWN' CHECK(intent IN ('UNKNOWN','INFORMATIONAL','NAVIGATIONAL','COMMERCIAL','TRANSACTIONAL')),
+  priority TEXT NOT NULL DEFAULT 'NORMAL' CHECK(priority IN ('LOW','NORMAL','HIGH','CRITICAL')),
+  business_relevance INTEGER CHECK(business_relevance BETWEEN 0 AND 100),
+  status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK(status IN ('ACTIVE','ARCHIVED')),
+  source TEXT NOT NULL CHECK(source IN ('LEGACY','MANUAL','CSV')),
+  revision TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(phrase_key,language,country,region_key)
+);
+CREATE TABLE IF NOT EXISTS seo_page_keywords (
+  keyword_id TEXT NOT NULL REFERENCES seo_keywords(id) ON DELETE CASCADE,
+  page_key TEXT NOT NULL,
+  sort_order INTEGER NOT NULL DEFAULT 0 CHECK(sort_order >= 0),
+  PRIMARY KEY(keyword_id,page_key)
+);
+CREATE TABLE IF NOT EXISTS seo_keyword_metrics (
+  id TEXT PRIMARY KEY,
+  keyword_id TEXT NOT NULL REFERENCES seo_keywords(id) ON DELETE CASCADE,
+  source TEXT NOT NULL,
+  observed_at TEXT NOT NULL,
+  period_start TEXT,
+  period_end TEXT,
+  search_volume INTEGER CHECK(search_volume >= 0),
+  ads_competition_index INTEGER CHECK(ads_competition_index BETWEEN 0 AND 100),
+  average_position REAL CHECK(average_position >= 1),
+  impressions INTEGER CHECK(impressions >= 0),
+  clicks INTEGER CHECK(clicks >= 0),
+  ctr REAL CHECK(ctr BETWEEN 0 AND 1),
+  trend_percent REAL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(keyword_id,source,observed_at,period_start,period_end)
+);
+CREATE TABLE IF NOT EXISTS seo_keyword_state (
+  id INTEGER PRIMARY KEY CHECK(id=1),
+  projection_hash TEXT NOT NULL,
+  revision TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_seo_keywords_filter ON seo_keywords(status,language,country,priority);
+CREATE INDEX IF NOT EXISTS idx_seo_page_keywords_page ON seo_page_keywords(page_key,sort_order,keyword_id);
+CREATE INDEX IF NOT EXISTS idx_seo_keyword_metrics_latest ON seo_keyword_metrics(keyword_id,observed_at DESC);

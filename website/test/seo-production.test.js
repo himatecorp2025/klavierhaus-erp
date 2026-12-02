@@ -144,3 +144,25 @@ test("sitemap does not publish misleading partial results during upstream route 
     });
   }
 });
+
+
+test("page-specific targets take precedence over a full global keyword list", async()=>{
+  const mock=erpMock();
+  const fetchImpl=async url=>{
+    if(new URL(url).pathname.endsWith("/website-seo"))return Response.json({
+      enabled:true,global_keywords_en:Array.from({length:40},(_,i)=>"Global keyword "+i),
+      global_keywords_hu:Array.from({length:40},(_,i)=>"Globális kulcsszó "+i),
+      page_keywords_en:{story:["Our exclusive studio target"]},page_keywords_hu:{story:["Exkluzív műhely cél"]}
+    });
+    return mock(url);
+  };
+  await withServer({eventApiBaseUrl:"https://erp.example",fetchImpl},async get=>{
+    for(const [path,target] of [["/our","Our exclusive studio target"],["/hu/rolunk","Exkluzív műhely cél"]]){
+      const res=await get(path);assert.equal(res.status,200);
+      const scripts=[...res.body.matchAll(/<script\b[^>]*type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/g)];
+      const objects=scripts.flatMap(match=>{const parsed=JSON.parse(match[1]);return Array.isArray(parsed)?parsed:[parsed];});
+      const page=objects.find(item=>item["@type"]==="WebPage");
+      assert.ok(page,path);assert.equal(page.keywords.length,32);assert.equal(page.keywords[0],target,path);
+    }
+  });
+});

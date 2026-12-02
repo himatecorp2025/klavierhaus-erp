@@ -5,6 +5,7 @@ const { routeDefinitions } = require("../website/server/site-content");
 const { createRouteRegistry } = require("../website/server/seo-route-registry");
 const { activePianoRows, visibleBrandRows } = require("./website-brand-registry");
 const { getIntegrationProvider } = require("./system-integrations");
+const { createKeywordStore, registerKeywordRoutes } = require("./seo-keywords");
 
 const KEY = "website_seo_settings";
 const ROUTES_KEY = "website_page_route_settings";
@@ -18,6 +19,9 @@ function parse(value, fallback = {}) {
 function registerSeoCenter({ app, db, auth, permit, audit, env, normalizeSeoSettings }) {
   const admin = permit("ADMIN");
   const noStore = (_req, res, next) => { res.setHeader("Cache-Control", "no-store"); next(); };
+  const keywordStore=createKeywordStore(db,normalizeSeoSettings);
+  keywordStore.sync();
+  registerKeywordRoutes({app,auth,admin,noStore,audit,store:keywordStore});
   const read = () => {
     const row = db.prepare("SELECT setting_value,updated_at,updated_by FROM app_settings WHERE setting_key=?").get(KEY);
     const settings = normalizeSeoSettings(parse(row?.setting_value), !row);
@@ -87,6 +91,7 @@ function registerSeoCenter({ app, db, auth, permit, audit, env, normalizeSeoSett
     } else return { error: "SEO_INVALID_SCOPE", status: 400 };
     const normalized = normalizeSeoSettings(next, false);
     db.prepare("INSERT INTO app_settings(setting_key,setting_value,updated_by,updated_at) VALUES(?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value,updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP").run(KEY, JSON.stringify(normalized), actor);
+    keywordStore.sync();
     return { before: current, after: read() };
   });
 
@@ -96,6 +101,7 @@ function registerSeoCenter({ app, db, auth, permit, audit, env, normalizeSeoSett
     audit(req, "UPDATE", "marketing_seo", req.body.scope === "page" ? req.body.page_key : "website", result.before, result.after, 1, "SEO settings updated through SEO Center");
     res.json({ ...result.after, pages: pages() });
   });
+  return keywordStore;
 }
 
 module.exports = { registerSeoCenter };

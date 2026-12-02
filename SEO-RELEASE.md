@@ -16,7 +16,7 @@ The FLUP game project must not be used. Do not push or merge into develop, modif
 | 01 | Local repo isolation, baseline, backup Git ref | LOCAL_PASS (production DB backup required before migration) |
 | 02 | Production indexing guard, canonical host, robots, sitemap, route registry | LOCAL_PASS / PENDING_PRODUCTION |
 | 03 | SEO Control Center | LOCAL_PASS / PENDING_PRODUCTION |
-| 04 | Global/page keyword management | PENDING |
+| 04 | Global/page keyword management | LOCAL_PASS / PENDING_PRODUCTION |
 | 05 | Page SEO, CMS and historical URL redirects | PENDING |
 | 06 | Google integrations | PENDING |
 | 07 | Keyword research | PENDING |
@@ -47,6 +47,19 @@ The FLUP game project must not be used. Do not push or merge into develop, modif
 - New SEO suite: 5/5, including actual isolated ERP + Chrome test at 1440, 1024, 768, 390 and 320 px viewport widths. Verified save, readback, localization, theme, mobile navigation, missing-data state and unauthorized deep-link denial. Fixture DB only; screenshots saved in seo-evidence/round03.
 - Related ERP regression suite: 41/41; PWA/cache contract suite: 44/44; public website regression suite: 25/25; schema/syntax and manifests passed. First complete ERP run: 292/294; two obsolete static assertions (sidebar icon count and sitemap brand feed expression) were updated to match the tested new behavior. Repeat full ERP suite: 294/294, no failures or skips. Full five-run release gate remains round 12.
 - No production configuration, data, paid service or remote branch was modified.
+
+## Round 04 acceptance
+
+- Four normalized SQLite tables: seo_keywords, seo_page_keywords, seo_keyword_metrics, seo_keyword_state. Existing website_seo_settings remains the public compatibility projection; old and new management APIs reconcile transactionally. Existing legacy phrase identities are preserved with unspecified geography rather than inventing location data. New UI defaults to en / US / New York, editable.
+- Verified pre-schema SQLite backup on a legacy fixture (VACUUM INTO and integrity_check); migration is idempotent and preserves exact original legacy JSON. The production database has not been opened or migrated. Website backup/restore now includes all four SEO tables; older snapshots reconcile legacy targets without deleting rich catalogue records. Page reset restores default targets while retaining catalogue/history.
+- Authenticated no-store routes: GET/POST /api/seo/keywords, PUT/DELETE /api/seo/keywords/:id (soft archive), POST /api/seo/keywords/bulk, POST /api/seo/keywords/import, GET /api/seo/keywords/export, GET /api/seo/keywords/:id/history. Admin and Superadmin access only. Parameterized queries; optimistic row/catalog revisions; no partial mutation on import/bulk/assignment errors. Existing audited scoped and legacy edits remain functional.
+- Locale identity: normalized phrase + language + country + normalized region. Country accepts a two-letter code; provider-specific geography validation follows in round 07. Country/region distinctions are for measurement and management; public publication deduplicates language/phrase per scope. Archive keeps assignments/history but excludes the record from publication.
+- Catalogue is not limited to 40 records. Existing publication contract keeps up to 40 distinct active phrases per language and scope; assigning a 41st fails with HTTP 409, no silent data loss. Renderer prioritizes page targets within its existing 32 structured-data phrase cap. Dynamic piano/artist/service page-specific targeting and full route registry extension follow in round 05.
+- CSV import accepts UTF-8 comma/semicolon, 500 rows / 1 MB per batch, preview before confirmation, skip duplicates (no overwrite), atomic validation. Export applies filters, up to 10,000 rows, UTF-8 BOM, quote and spreadsheet formula-injection escaping. Metrics are not accepted as arbitrary CSV metadata; sourced volume imports follow round 07.
+- Priority algorithm: 25% volume (log scale), 30% business relevance, 20% position opportunity, 15% intent, 10% trend. Missing values excluded from denominator, weighted coverage shown, complete/partial/not measured separated; computed sort places complete results first. Manual priority is independent. Formula is a project heuristic, not a Google ranking prediction. Measured identity cannot change while retaining old observations. No live search-volume or position data imported; external integration follows rounds 06/07.
+- Bilingual visual catalogue with search, filters, pagination, create/edit, bulk archive/restore/category/intent/priority/assignment, CSV preview/export, source/timestamp per metric. PWA cache v34. Chrome: 1440/1024/768/390/320 px, creation/edit/filter/bulk archive and layout containment tested. Horizontal scrolling is intentional inside the wide table.
+- Full ERP final run: 299/299, including 10/10 SEO Center tests; full public website suite 26/26, including 6/6 production SEO tests. Initial Chrome reuse/overflow issues corrected; final complete regression run passed. Schema, syntax, manifests and git diff checks passed. Test records and metrics are isolated fixtures only. Full five-run release gate remains round 12.
+- Production configuration/database, paid services, AI and remote branch unchanged. Pre-release real database backup remains required.
 
 ## Deployment checklist (after round 12)
 

@@ -134,7 +134,7 @@ function registerWebsitePlatformRoutes(options) {
     erpBaseUrl = "", websiteBaseUrl = "", transactionalEmail, env = process.env
   } = options;
   const admin = permit("ADMIN");
-  registerSeoCenter({ app, db, auth, permit, audit, env, normalizeSeoSettings });
+  const keywordStore = registerSeoCenter({ app, db, auth, permit, audit, env, normalizeSeoSettings });
   const baseUrl = String(erpBaseUrl || "").replace(/\/$/, "");
   const publicWebsiteUrl = String(websiteBaseUrl || "").replace(/\/$/, "");
   const sampleAsset = (fileName) => `${publicWebsiteUrl}/assets/media/${fileName}`;
@@ -373,10 +373,13 @@ function registerWebsitePlatformRoutes(options) {
   app.put("/api/marketing/seo", auth, admin, (req, res) => {
     const beforeRow = db.prepare("SELECT setting_value FROM app_settings WHERE setting_key='website_seo_settings'").get();
     const next = normalizeSeoSettings(req.body || {}, false);
-    db.prepare(`INSERT INTO app_settings(setting_key,setting_value,updated_by,updated_at)
-      VALUES(?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value,
-      updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP`)
-      .run("website_seo_settings", JSON.stringify(next), req.user.name || req.user.id || "SUPERADMIN");
+    db.transaction(()=>{
+      db.prepare(`INSERT INTO app_settings(setting_key,setting_value,updated_by,updated_at)
+        VALUES(?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value,
+        updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP`)
+        .run("website_seo_settings", JSON.stringify(next), req.user.name || req.user.id || "SUPERADMIN");
+      keywordStore.sync();
+    })();
     audit(req, "UPDATE", "marketing_seo", "website", parseJson(beforeRow?.setting_value, {}), next, 1, "Website SEO keywords and page targeting updated");
     const saved = db.prepare("SELECT setting_value,updated_at,updated_by FROM app_settings WHERE setting_key='website_seo_settings'").get();
     res.json({ ...normalizeSeoSettings(parseJson(saved?.setting_value, {}), false), updated_at: saved?.updated_at || null, updated_by: saved?.updated_by || null });

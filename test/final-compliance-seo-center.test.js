@@ -103,7 +103,7 @@ function chromePath(){
 }
 async function browserRun(fn){
   const chrome=chromePath();assert.ok(chrome,"Chrome is required for SEO browser verification");
-  const dir=path.join(temp,"chrome-profile");fs.mkdirSync(dir,{recursive:true});
+  const dir=fs.mkdtempSync(path.join(temp,"chrome-profile-"));
   const child=spawn(chrome,["--headless=new","--disable-gpu","--no-first-run","--no-default-browser-check","--disable-background-networking","--disable-sync","--disable-component-update","--remote-debugging-port=0","--user-data-dir="+dir,"about:blank"],{stdio:"ignore",windowsHide:true});
   let ws;
   try{
@@ -162,6 +162,182 @@ test("actual Chrome ERP: desktop/mobile navigation, bilingual theme, saved form,
     await wait("state.user?.id==='SEO-WORKER'&&document.querySelector('#workspace').innerText.includes('Access denied')||state.user?.id==='SEO-WORKER'&&document.querySelector('#workspace').innerText.includes('Hozzáférés megtagadva')","worker deep link denial");
     assert.equal(await evaluate("document.querySelector('[data-seo-admin-nav]').classList.contains('hidden')"),true);
     assert.equal(await evaluate("!!document.querySelector('#seoSettingsForm')"),false);
+    assert.deepEqual(errors,[]);
+  });
+});
+
+
+test("rich keyword catalogue keeps legacy data, enforces identity and publishes deduplicated scoped targets",async()=>{
+  for(const auth of [null,worker,manager]){
+    const denied=await request("/api/seo/keywords",{auth});
+    assert.equal(denied.status,auth?403:401);
+    assert.equal((await request("/api/seo/keywords",{auth,method:"POST",body:{phrase:"Denied",language:"en",assignments:[]}})).status,auth?403:401);
+  }
+  const legacy=await request("/api/seo/keywords?status=ALL&q=Browser%20verified");
+  assert.equal(legacy.data.items.length,1);assert.equal(legacy.data.items[0].source,"LEGACY");
+  assert.deepEqual(legacy.data.items[0].assignments,["@global"]);
+  const body={phrase:"Concert restoration NYC",language:"en",country:"US",region:"New York",category:"Restoration",intent:"COMMERCIAL",priority:"HIGH",business_relevance:80,assignments:["@global","our"]};
+  const created=await request("/api/seo/keywords",{method:"POST",body});
+  assert.equal(created.status,201,JSON.stringify(created.data));
+  const row=created.data;assert.equal(row.metrics.search_volume,null);
+  assert.equal(row.computed_priority.coverage,45);assert.equal(row.computed_priority.status,"PARTIAL");
+  assert.equal(row.computed_priority.score,80);
+  const duplicate=await request("/api/seo/keywords",{method:"POST",body:{...body,phrase:"  CONCERT   restoration NYC  ",region:"NEW YORK"}});
+  assert.equal(duplicate.status,409);
+  const other=await request("/api/seo/keywords",{method:"POST",body:{...body,country:"GB",region:"London"}});
+  assert.equal(other.status,201);
+  const publicConfig=async()=>(await request("/api/public/website-seo",{auth:null})).data;
+  assert.equal((await publicConfig()).global_keywords_en.filter(x=>x===body.phrase).length,1);
+  assert.equal((await publicConfig()).page_keywords_en.story.filter(x=>x===body.phrase).length,1);
+  const filtered=await request("/api/seo/keywords?language=en&country=US&region=New%20York&category=Restoration&priority=HIGH&intent=COMMERCIAL&page=our&q=concert");
+  assert.equal(filtered.data.total,1);assert.equal(filtered.data.items[0].id,row.id);
+  const archive=await request("/api/seo/keywords/"+row.id,{method:"DELETE",body:{revision:row.revision}});
+  assert.equal(archive.status,200);assert.equal(archive.data.status,"ARCHIVED");
+  assert.ok((await publicConfig()).global_keywords_en.includes(body.phrase));
+  const archive2=await request("/api/seo/keywords/"+other.data.id,{method:"DELETE",body:{revision:other.data.revision}});
+  assert.equal(archive2.status,200);assert.ok(!(await publicConfig()).global_keywords_en.includes(body.phrase));
+  assert.equal((await request("/api/seo/keywords/"+row.id,{method:"PUT",body:{...body,revision:row.revision}})).status,409);
+  const revived=await request("/api/seo/keywords/"+row.id,{method:"PUT",body:{...body,revision:archive.data.revision}});
+  assert.equal(revived.status,200);assert.ok((await publicConfig()).page_keywords_en.story.includes(body.phrase));
+  db.prepare("INSERT INTO seo_keyword_metrics(id,keyword_id,source,observed_at,search_volume,ads_competition_index,average_position,impressions,clicks,ctr,trend_percent) VALUES(?,?,?,?,?,?,?,?,?,?,?)").run("test-metric",row.id,"TEST_FIXTURE","2026-11-30T00:00:00Z",1000,45,12,100,10,.1,20);
+  const measured=(await request("/api/seo/keywords?country=US&q=concert%20restoration")).data.items[0];
+  assert.equal(measured.metrics.search_volume,1000);assert.equal(measured.metric_sources.search_volume.source,"TEST_FIXTURE");assert.equal(measured.computed_priority.coverage,100);
+  const sorted=(await request("/api/seo/keywords?status=ALL&sort=computed")).data.items;assert.equal(sorted[0].id,row.id);assert.equal(sorted[0].computed_priority.status,"COMPLETE");
+  const hist=await request("/api/seo/keywords/"+row.id+"/history");assert.equal(hist.data.items.length,1);
+  assert.equal((await request("/api/seo/keywords/"+row.id,{method:"PUT",body:{...body,phrase:"Different phrase",revision:measured.revision}})).status,409);
+  const settings=(await request("/api/seo/settings")).data;
+  const legacySave=await request("/api/seo/settings",{method:"PATCH",body:{scope:"global",revision:settings.revision,en:[...settings.global_keywords_en,"Legacy added phrase"],hu:settings.global_keywords_hu,enabled:true}});
+  assert.equal(legacySave.status,200);
+  const preserved=(await request("/api/seo/keywords?country=US&q=concert%20restoration")).data.items[0];
+  assert.equal(preserved.id,row.id);assert.equal(preserved.category,"Restoration");assert.equal(preserved.metrics.search_volume,1000);
+  assert.equal((await request("/api/seo/keywords/"+row.id,{method:"PUT",body:{...body,revision:measured.revision}})).status,409);
+  const oldApi=(await request("/api/marketing/seo")).data;
+  const put=await request("/api/marketing/seo",{method:"PUT",body:{...oldApi,global_keywords_en:[...oldApi.global_keywords_en,"Legacy API phrase"]}});
+  assert.equal(put.status,200);
+  const imported=(await request("/api/seo/keywords?q=Legacy%20API%20phrase")).data.items[0];
+  assert.equal(imported.source,"LEGACY");assert.equal(imported.country,"");
+});
+
+test("CSV preview, transactional import, formula-safe export, bulk conflicts and rollback",async()=>{
+  const csv='phrase;language;country;region;category;intent;priority;business_relevance;status;assignments\r\n"CSV, phrase";en;US;New York;Campaign;COMMERCIAL;HIGH;90;ACTIVE;contact\r\n"CSV, phrase";en;US;NEW YORK;Campaign;COMMERCIAL;HIGH;90;ACTIVE;contact\r\n"=FORMULA()";hu;;;;UNKNOWN;NORMAL;;ACTIVE;\r\n';
+  const before=(await request("/api/seo/keywords?status=ALL")).data;
+  const pre=await request("/api/seo/keywords/import",{method:"POST",body:{csv,preview:true}});
+  assert.equal(pre.status,200,JSON.stringify(pre.data));assert.deepEqual([pre.data.total,pre.data.accepted,pre.data.duplicates],[3,2,1]);
+  assert.equal((await request("/api/seo/keywords?status=ALL")).data.total,before.total);
+  assert.equal((await request("/api/seo/keywords/import",{method:"POST",body:{csv,revision:"stale"}})).status,409);
+  const imp=await request("/api/seo/keywords/import",{method:"POST",body:{csv,revision:pre.data.revision}});
+  assert.equal(imp.status,200);assert.equal(imp.data.imported,2);
+  assert.equal((await request("/api/seo/keywords/import",{method:"POST",body:{csv:'phrase,language\n"Unclosed,en',preview:true}})).status,400);
+  const invalid=await request("/api/seo/keywords/import",{method:"POST",body:{csv:"phrase,language\nvalid,en\ninvalid,de",preview:true}});
+  assert.equal(invalid.status,400);assert.equal(invalid.data.details.row,3);
+  assert.equal((await request("/api/seo/keywords?q=valid")).data.total,0);
+  const exportRes=await fetch(origin+"/api/seo/keywords/export",{headers:{Authorization:"Bearer "+admin}});
+  assert.equal(exportRes.status,200);assert.match(exportRes.headers.get("content-disposition"),/klavierhaus-keywords.csv/);
+  const csvOut=await exportRes.text();assert.match(csvOut,/"'=FORMULA\(\)"/);
+  const parsed=require("../server/seo-keywords").parseCsv(csvOut);
+  assert.ok(parsed.some(item=>item.phrase==="=FORMULA()"));
+  const catalog=await request("/api/seo/keywords?status=ALL&q=CSV%2C%20phrase");
+  assert.equal(catalog.data.total,1);
+  const row=catalog.data.items[0];
+  const bulk={ids:[row.id],revision:catalog.data.revision,changes:{priority:"CRITICAL",add_assignment:"privacy"}};
+  const bad=await request("/api/seo/keywords/bulk",{method:"POST",body:{...bulk,ids:[row.id,"unknown-id"]}});
+  assert.equal(bad.status,404);
+  assert.equal((await request("/api/seo/keywords?q=CSV%2C%20phrase")).data.items[0].priority,"HIGH");
+  const good=await request("/api/seo/keywords/bulk",{method:"POST",body:bulk});
+  assert.equal(good.status,200);assert.equal(good.data.items[0].priority,"CRITICAL");
+  assert.ok(good.data.items[0].assignments.includes("privacy"));
+  assert.equal((await request("/api/seo/keywords/bulk",{method:"POST",body:bulk})).status,409);
+  const current=(await request("/api/seo/settings")).data;
+  const forty=Array.from({length:40},(_,i)=>"Capacity "+i);
+  const cap=await request("/api/seo/settings",{method:"PATCH",body:{scope:"page",page_key:"home",revision:current.revision,en:forty,hu:[]}});
+  assert.equal(cap.status,200);
+  const exceed=await request("/api/seo/keywords",{method:"POST",body:{phrase:"Capacity 41",language:"en",assignments:["home"]}});
+  assert.equal(exceed.status,409);assert.equal(exceed.data.error,"SEO_ASSIGNMENT_LIMIT");
+  assert.equal((await request("/api/seo/keywords?q=Capacity%2041")).data.total,0);
+  assert.equal((await request("/api/public/website-seo",{auth:null})).data.page_keywords_en.home.length,40);
+});
+
+test("website backup restores normalized keyword records, assignments and metrics",async()=>{
+  const {buildSnapshot,restoreSnapshot}=require("../server/website-backup-reset");
+  const snapshot=buildSnapshot(db,{scope:"all"});
+  const before=(await request("/api/seo/keywords?status=ALL&q=concert%20restoration")).data.items;
+  assert.ok(snapshot.tables.seo_keywords.length>0);
+  const row=before.find(item=>item.country==="US");
+  const updated=await request("/api/seo/keywords/"+row.id,{method:"PUT",body:{...row,category:"Temporary category",revision:row.revision}});
+  assert.equal(updated.status,200);
+  restoreSnapshot(db,snapshot);
+  const restored=(await request("/api/seo/keywords?country=US&q=concert%20restoration")).data.items[0];
+  assert.equal(restored.category,row.category);assert.equal(restored.metrics.search_volume,1000);
+  assert.equal(db.pragma("integrity_check",{simple:true}),"ok");
+  assert.deepEqual(db.pragma("foreign_key_check"),[]);
+});
+
+test("verified SQLite pre-migration backup retains exact legacy settings",async()=>{
+  const legacyDir=path.join(temp,"legacy-migration");fs.mkdirSync(legacyDir,{recursive:true});
+  const oldDb=path.join(legacyDir,"old.sqlite"),backupDir=path.join(legacyDir,"backups");
+  const migrationEnv={...env,DB_PATH:oldDb,BACKUP_DIR:backupDir,UPLOAD_DIR:path.join(legacyDir,"uploads")};
+  const runInit=()=>spawnSync(process.execPath,[path.join(root,"server","init-db.js")],{cwd:root,env:migrationEnv,encoding:"utf8"});
+  const init=runInit();assert.equal(init.status,0,init.stdout+"\n"+init.stderr);
+  const old=new Database(oldDb);
+  old.exec("DROP TABLE seo_keyword_metrics; DROP TABLE seo_page_keywords; DROP TABLE seo_keywords; DROP TABLE seo_keyword_state;");
+  const original=JSON.stringify({enabled:true,global_keywords_en:["Original Legacy Keyword"],global_keywords_hu:["Eredeti kulcsszó"],page_keywords_en:{story:["Historical page keyword"]},page_keywords_hu:{}});
+  old.prepare("INSERT INTO app_settings(setting_key,setting_value,updated_by) VALUES(?,?,?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value").run("website_seo_settings",original,"legacy");
+  old.close();
+  const migrate=runInit();assert.equal(migrate.status,0,migrate.stdout+"\n"+migrate.stderr);
+  const names=fs.readdirSync(backupDir).filter(x=>x.startsWith("seo-keywords-pre-migration-"));
+  assert.equal(names.length,1);
+  const backup=new Database(path.join(backupDir,names[0]),{readonly:true});
+  assert.equal(backup.pragma("integrity_check",{simple:true}),"ok");
+  assert.equal(backup.prepare("SELECT setting_value FROM app_settings WHERE setting_key='website_seo_settings'").get().setting_value,original);
+  backup.close();
+  const migrated=new Database(oldDb);assert.equal(migrated.prepare("SELECT setting_value FROM app_settings WHERE setting_key='website_seo_settings'").get().setting_value,original);
+  assert.equal(migrated.prepare("SELECT COUNT(*) n FROM seo_keywords").get().n,0);
+  // Registering the actual routes performs the idempotent data migration.
+  const express=require("express"),app=express();app.use(express.json());
+  const {registerWebsitePlatformRoutes}=require("../server/website-platform");
+  const auth=(req,_res,next)=>{req.user={id:"test",name:"test",role:"ADMIN"};next();};
+  const opts={app,db:migrated,auth,permit:()=>auth,requireSuperadmin:auth,audit:()=>{},websiteImageUpload:{single:()=>auth},websiteImageDir:legacyDir,env:migrationEnv};
+  registerWebsitePlatformRoutes(opts);
+  assert.equal(migrated.prepare("SELECT COUNT(*) n FROM seo_keywords").get().n,3);
+  const ids=migrated.prepare("SELECT id FROM seo_keywords ORDER BY id").all();
+  registerWebsitePlatformRoutes({...opts,app:express()});
+  assert.deepEqual(migrated.prepare("SELECT id FROM seo_keywords ORDER BY id").all(),ids);
+  assert.equal(migrated.prepare("SELECT setting_value FROM app_settings WHERE setting_key='website_seo_settings'").get().setting_value,original);
+  migrated.close();
+});
+
+test("actual Chrome keyword catalog edit, filter, bulk archive and responsive table",{timeout:60000},async()=>{
+  await browserRun(async({send,evaluate,wait,errors})=>{
+    await send("Page.addScriptToEvaluateOnNewDocument",{source:"if(location.origin==="+JSON.stringify(origin)+"){sessionStorage.setItem('kh_token',"+JSON.stringify(admin)+");localStorage.setItem('kh_language','en');}"});
+    await send("Emulation.setDeviceMetricsOverride",{width:1440,height:900,deviceScaleFactor:1,mobile:false});
+    await send("Page.navigate",{url:origin+"/#seo"});await wait("!!document.querySelector('.seo-metric')","overview");
+    await evaluate("document.querySelector('[data-seo-tab=keywords]').click()");
+    await wait("!!document.querySelector('.seo-kw-table')","keyword catalogue");
+    await evaluate("document.querySelector('#seoKwAdd').click()");
+    await wait("!!document.querySelector('.seo-kw-dialog[open]')","create dialog");
+    await evaluate("(()=>{const f=document.querySelector('.seo-kw-dialog form');f.elements.phrase.value='Chrome catalog test';f.elements.category.value='Browser';f.elements.business_relevance.value='77';f.querySelector('[name=assignments][value=contact]').checked=true;f.querySelector('[data-kw-submit]').click();return true})()");
+    await wait("!document.querySelector('.seo-kw-dialog[open]')&&!!document.querySelector('.seo-kw-table')","created record");
+    await evaluate("(()=>{const f=document.querySelector('#seoKwFilters');f.elements.q.value='Chrome catalog test';f.requestSubmit();return true})()");
+    await wait("document.querySelector('#seoKwTable')?.innerText.includes('Chrome catalog test')","filtered row");
+    assert.equal(await evaluate("document.querySelectorAll('.seo-kw-table tbody tr').length"),1);
+    await evaluate("document.querySelector('[data-kw-edit]').click()");
+    await wait("!!document.querySelector('.seo-kw-dialog[open]')","edit dialog");
+    await evaluate("(()=>{const f=document.querySelector('.seo-kw-dialog form');f.elements.priority.value='CRITICAL';f.querySelector('[data-kw-submit]').click();return true})()");
+    await wait("!document.querySelector('.seo-kw-dialog[open]')&&!!document.querySelector('.seo-kw-table')","updated record");
+    await evaluate("(()=>{const f=document.querySelector('#seoKwFilters');f.elements.q.value='Chrome catalog test';f.requestSubmit();return true})()");
+    await wait("document.querySelector('#seoKwTable')?.innerText.includes('Chrome catalog test')","updated filter");
+    await evaluate("document.querySelector('.seo-kw-select').click();document.querySelector('#seoKwBulk').click()");
+    await wait("!!document.querySelector('.seo-kw-dialog[open]')","bulk dialog");
+    await evaluate("(()=>{const f=document.querySelector('.seo-kw-dialog form');f.elements.status.value='ARCHIVED';f.querySelector('[data-kw-submit]').click();return true})()");
+    await wait("!document.querySelector('.seo-kw-dialog[open]')&&!!document.querySelector('.seo-kw-table')","archived record");
+    const result=(await request("/api/seo/keywords?q=Chrome%20catalog%20test&status=ARCHIVED")).data.items[0];
+    assert.equal(result.priority,"CRITICAL");assert.equal(result.category,"Browser");assert.equal(result.business_relevance,77);
+    const evidence=process.env.SEO_BROWSER_EVIDENCE;
+    for(const [width,height] of [[1440,900],[1024,768],[768,1024],[390,844],[320,720]]){
+      await send("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});await sleep(100);
+      const sizes=await evaluate("(()=>{const e=document.querySelector('.seo-layout');const w=document.querySelector('.seo-kw-table-wrap');return e&&w?{layout:e.clientWidth,scroll:e.scrollWidth,table:w.clientWidth,tableScroll:w.scrollWidth}:null})()");assert.ok(sizes&&sizes.scroll<=sizes.layout+2&&sizes.tableScroll>=sizes.table,"layout overflow "+width+" "+JSON.stringify(sizes));
+      if(evidence&&(width===1440||width===390)){await evaluate("document.querySelector('#seoKeywordCatalog').scrollIntoView()");const snap=await send("Page.captureScreenshot",{format:"png"});fs.writeFileSync(path.join(evidence,"keyword-catalog-"+width+".png"),Buffer.from(snap.data,"base64"));}
+    }
     assert.deepEqual(errors,[]);
   });
 });
