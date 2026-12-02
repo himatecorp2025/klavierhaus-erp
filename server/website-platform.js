@@ -499,7 +499,7 @@ function registerWebsitePlatformRoutes(options) {
     const query = new URLSearchParams({
       client_id: clean(config.client_id), redirect_uri: redirectUri, response_type: "code", access_type: "offline", prompt: "consent",
       include_granted_scopes: "true", state: rawState,
-      scope: "openid email "+(req.body?.sitemap_write===true?"https://www.googleapis.com/auth/webmasters":"https://www.googleapis.com/auth/webmasters.readonly")+" https://www.googleapis.com/auth/analytics.readonly"
+      scope: "openid email "+(req.body?.sitemap_write===true?"https://www.googleapis.com/auth/webmasters":"https://www.googleapis.com/auth/webmasters.readonly")+" https://www.googleapis.com/auth/analytics.readonly"+(req.body?.keyword_planning===true?" https://www.googleapis.com/auth/adwords":"")
     });
     res.json({ authorization_url: `https://accounts.google.com/o/oauth2/v2/auth?${query.toString()}`, redirect_uri: redirectUri, expires_at: expiresAt });
   });

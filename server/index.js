@@ -320,7 +320,7 @@ app.use("/uploads",express.static(UPLOAD_DIR,{
 }));
 app.use(express.static(PUBLIC_DIR,{
   etag:true,lastModified:true,maxAge:"5m",
-  setHeaders(res,filePath){if(/(?:index\.html|service-worker\.js|app\.js|styles\.css|v6\.js|seo-center\.(?:js|css)|seo-keywords\.js|seo-pages\.js|seo-measurements\.js)$/i.test(filePath))res.setHeader("Cache-Control","no-cache");}
+  setHeaders(res,filePath){if(/(?:index\.html|service-worker\.js|app\.js|styles\.css|v6\.js|seo-center\.(?:js|css)|seo-keywords\.js|seo-pages\.js|seo-measurements\.js|seo-research\.js)$/i.test(filePath))res.setHeader("Cache-Control","no-cache");}
 }));
 
 const LOGIN_WINDOW_MS=15*60*1000;

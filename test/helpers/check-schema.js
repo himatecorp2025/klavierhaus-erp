@@ -5,7 +5,7 @@ const { spawnSync } = require("node:child_process");
 const schemaPath = path.join(__dirname, "..", "..", "server", "schema.sql");
 const schema = fs.readFileSync(schemaPath, "utf8");
 if (/\\nCREATE TABLE IF NOT EXISTS system_integration/.test(schema)) throw new Error("SCHEMA_CONTAINS_LITERAL_ESCAPED_NEWLINES");
-const required = ["system_integration_secrets","system_integration_health","system_integration_backups","system_integration_delete_tokens","system_integration_test_tokens","seo_keywords","seo_page_keywords","seo_keyword_metrics","seo_keyword_state","seo_page_metadata","seo_page_canonical","seo_page_history","seo_redirects","seo_provider_reports","seo_sync_history","seo_indexing_status"];
+const required = ["system_integration_secrets","system_integration_health","system_integration_backups","system_integration_delete_tokens","system_integration_test_tokens","seo_keywords","seo_page_keywords","seo_keyword_metrics","seo_keyword_state","seo_page_metadata","seo_page_canonical","seo_page_history","seo_redirects","seo_provider_reports","seo_sync_history","seo_indexing_status","seo_keyword_research_runs","seo_keyword_research_links","seo_keyword_geo_targets"];
 let validated = false;
 try {
   const Database = require("better-sqlite3");

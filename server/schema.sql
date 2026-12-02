@@ -1839,3 +1839,36 @@ CREATE TABLE IF NOT EXISTS seo_indexing_status (
   observed_at TEXT NOT NULL,
   PRIMARY KEY(property_url,inspection_url)
 );
+
+-- Keyword Planner research snapshots. Imports are explicitly attributed to an uploaded source.
+CREATE TABLE IF NOT EXISTS seo_keyword_research_runs (
+  id TEXT PRIMARY KEY,
+  source TEXT NOT NULL CHECK(source IN ('GOOGLE_ADS_KEYWORD_PLANNER','KEYWORD_PLANNER_CSV_DECLARED')),
+  resource TEXT NOT NULL,
+  request_json TEXT NOT NULL,
+  request_hash TEXT NOT NULL,
+  result_json TEXT,
+  status TEXT NOT NULL CHECK(status IN ('RUNNING','SUCCESS','ERROR')),
+  error_code TEXT,
+  created_by TEXT,
+  started_at TEXT NOT NULL,
+  observed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_seo_research_cache ON seo_keyword_research_runs(source,resource,request_hash,observed_at DESC);
+CREATE TABLE IF NOT EXISTS seo_keyword_research_links (
+  run_id TEXT NOT NULL REFERENCES seo_keyword_research_runs(id) ON DELETE CASCADE,
+  result_key TEXT NOT NULL,
+  keyword_id TEXT NOT NULL REFERENCES seo_keywords(id) ON DELETE CASCADE,
+  metric_id TEXT REFERENCES seo_keyword_metrics(id) ON DELETE SET NULL,
+  observation_json TEXT NOT NULL DEFAULT '{}',
+  PRIMARY KEY(run_id,result_key,keyword_id)
+);
+CREATE INDEX IF NOT EXISTS idx_seo_research_link_metric ON seo_keyword_research_links(metric_id);
+CREATE TABLE IF NOT EXISTS seo_keyword_geo_targets (
+  resource_name TEXT PRIMARY KEY,
+  country TEXT NOT NULL,
+  name TEXT NOT NULL,
+  canonical_name TEXT NOT NULL,
+  target_type TEXT NOT NULL,
+  verified_at TEXT NOT NULL
+);

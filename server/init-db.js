@@ -594,6 +594,12 @@ for(const table of ["intake_assessment_email_log","workshop_invoice_checkouts"])
 }
 // Ensure existing showroom data is recoverable before the new price columns are introduced.
 showroomPricingPreMigrationBackup();
+if(tableExists("app_settings")&&tableExists("seo_provider_reports")&&!tableExists("seo_keyword_research_runs")){
+  const target=path.join(backupDir,"seo-keyword-research-pre-migration-"+new Date().toISOString().replace(/[:.]/g,"-")+".sqlite");
+  db.prepare("VACUUM INTO ?").run(target);
+  const backup=new Database(target,{readonly:true,fileMustExist:true});
+  try{if(backup.pragma("integrity_check",{simple:true})!=="ok")throw new Error("SEO_RESEARCH_BACKUP_INTEGRITY_FAILED");}finally{backup.close();}
+}
 if(tableExists("app_settings")&&tableExists("seo_page_metadata")&&!tableExists("seo_provider_reports")){
   const target=path.join(backupDir,"seo-measurements-pre-migration-"+new Date().toISOString().replace(/[:.]/g,"-")+".sqlite");
   db.prepare("VACUUM INTO ?").run(target);

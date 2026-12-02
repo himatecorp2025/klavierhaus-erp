@@ -70,7 +70,7 @@ function csvCell(value){
 function exportCsv(rows){
   return "\uFEFF"+CSV_FIELDS.join(",")+"\r\n"+rows.map(row=>CSV_FIELDS.map(field=>csvCell(field==="assignments"?row.assignments.join("|"):row[field])).join(",")).join("\r\n")+"\r\n";
 }
-function parseCsv(content){
+function parseCsvRows(content){
   if(typeof content!=="string"||Buffer.byteLength(content,"utf8")>1000000)fail("SEO_CSV_TOO_LARGE");
   const input=content.replace(/^\uFEFF/,""),first=input.split(/\r?\n/,1)[0];
   const delimiter=first.includes(";")&&!first.includes(",")?";":",";
@@ -89,6 +89,10 @@ function parseCsv(content){
   if(quoted)fail("SEO_CSV_INVALID_QUOTING");
   if(cell||row.length||closed)line();
   if(!rows.length)fail("SEO_CSV_EMPTY");
+  return rows;
+}
+function parseCsv(content){
+  const rows=parseCsvRows(content);
   const headers=rows.shift().map(x=>x.trim().toLowerCase());
   if(!headers.includes("phrase")||!headers.includes("language")||new Set(headers).size!==headers.length||headers.some(h=>!CSV_FIELDS.includes(h)))fail("SEO_CSV_INVALID_HEADER");
   if(!rows.length)fail("SEO_CSV_EMPTY");
@@ -170,16 +174,20 @@ function createKeywordStore(db,normalizeSeoSettings){
   function metricsFor(keywordId){
     const history=db.prepare("SELECT * FROM seo_keyword_metrics WHERE keyword_id=? ORDER BY observed_at DESC,created_at DESC,id DESC").all(keywordId);
     const metrics={},sources={};
-    for(const field of ["search_volume","ads_competition_index","average_position","impressions","clicks","ctr","trend_percent"]){
-      const row=history.find(item=>item[field]!==null);
+    const researchSources=["GOOGLE_ADS_KEYWORD_PLANNER","KEYWORD_PLANNER_CSV_DECLARED"];
+    const volumeFields=["search_volume","ads_competition_index","trend_percent"];
+    const latestVolume=history.find(item=>researchSources.includes(item.source)||volumeFields.some(f=>item[f]!==null));
+    const linked=latestVolume?db.prepare("SELECT run_id,observation_json FROM seo_keyword_research_links WHERE metric_id=? ORDER BY run_id LIMIT 1").get(latestVolume.id):null;
+    for(const field of [...volumeFields,"average_position","impressions","clicks","ctr"]){
+      const row=volumeFields.includes(field)&&latestVolume&&researchSources.includes(latestVolume.source)?latestVolume:history.find(item=>item[field]!==null);
       metrics[field]=row?row[field]:null;
       sources[field]=row?{source:row.source,observed_at:row.observed_at,period_start:row.period_start,period_end:row.period_end}:null;
     }
-    return {metrics,sources};
+    return {metrics,sources,research_observation:linked?{run_id:linked.run_id,...parse(linked.observation_json)}:null};
   }
   function serialize(row){
-    const {phrase_key,region_key,...safe}=row,{metrics,sources}=metricsFor(row.id);
-    return {...safe,assignments:readAssignments(row.id),metrics,metric_sources:sources,computed_priority:priorityScore(row,metrics)};
+    const {phrase_key,region_key,...safe}=row,{metrics,sources,research_observation}=metricsFor(row.id);
+    return {...safe,assignments:readAssignments(row.id),metrics,metric_sources:sources,research_observation,computed_priority:priorityScore(row,metrics)};
   }
   function filters(query){
     const clauses=[],params=[];
@@ -279,8 +287,32 @@ function createKeywordStore(db,normalizeSeoSettings){
     if(ids.length)projection(actor);
     return {preview:false,total:rows.length,imported:ids.length,duplicates,revision:state().revision};
   });
-  function history(keywordId){sync();if(!rawById(keywordId))fail("SEO_KEYWORD_NOT_FOUND",404);return db.prepare("SELECT * FROM seo_keyword_metrics WHERE keyword_id=? ORDER BY observed_at DESC LIMIT 1000").all(keywordId);}
-  return {sync,list,mutate,importRows,history};
+  const applyResearch=db.transaction((run,rows,actor)=>{
+    reconcile();const out=[];let created=0,linked=0,already=0;
+    for(const row of rows){
+      const record=validate({phrase:row.phrase,language:run.request.language,country:run.request.country,region:run.request.region,assignments:[]});
+      let existing=identity(record),keywordId=existing?.id;
+      if(!keywordId){keywordId=insert(record,run.source==="KEYWORD_PLANNER_CSV_DECLARED"?"CSV":"MANUAL");created++;}
+      if(db.prepare("SELECT 1 FROM seo_keyword_research_links WHERE run_id=? AND result_key=? AND keyword_id=?").get(run.id,row.key,keywordId)){already++;out.push(keywordId);continue;}
+      const observed=run.observed_at,start=run.request.start_month+"-01",[y,m]=run.request.end_month.split("-").map(Number),end=new Date(Date.UTC(y,m,0)).toISOString().slice(0,10);
+      const old=db.prepare("SELECT * FROM seo_keyword_metrics WHERE keyword_id=? AND source=? AND observed_at=? AND period_start=? AND period_end=?").get(keywordId,run.source,observed,start,end);
+      const observation={volume_min:row.volume_min,volume_max:row.volume_max,close_variants:row.close_variants,competition:row.competition,known_months:row.known_months,total_months:row.total_months,trend_method:row.trend_method,monthly_sha256:crypto.createHash("sha256").update(JSON.stringify(row.monthly)).digest("hex"),network:run.request.network,geo_target:run.request.geo_target||null,source_reference:run.request.source_reference||null,provenance:run.request.provenance||"PROVIDER_APPROXIMATE_GROUPED_VARIANTS"};
+      let metricId;
+      if(old){
+        const previous=db.prepare("SELECT observation_json FROM seo_keyword_research_links WHERE metric_id=? LIMIT 1").get(old.id);
+        if(old.search_volume!==row.search_volume||old.ads_competition_index!==row.ads_competition_index||old.trend_percent!==row.trend_percent||previous&&previous.observation_json!==JSON.stringify(observation))fail("SEO_RESEARCH_OBSERVATION_CONFLICT",409,{phrase:row.phrase});
+        metricId=old.id;
+      }else{
+        metricId=id();db.prepare("INSERT INTO seo_keyword_metrics(id,keyword_id,source,observed_at,period_start,period_end,search_volume,ads_competition_index,trend_percent) VALUES(?,?,?,?,?,?,?,?,?)").run(metricId,keywordId,run.source,observed,start,end,row.search_volume,row.ads_competition_index,row.trend_percent);
+      }
+      db.prepare("INSERT INTO seo_keyword_research_links(run_id,result_key,keyword_id,metric_id,observation_json) VALUES(?,?,?,?,?)").run(run.id,row.key,keywordId,metricId,JSON.stringify(observation));
+      db.prepare("UPDATE seo_keywords SET revision=?,updated_at=CURRENT_TIMESTAMP WHERE id=?").run(id(),keywordId);linked++;out.push(keywordId);
+    }
+    if(linked)projection(actor);
+    return {created,linked,already,items:out.map(k=>serialize(rawById(k))),revision:state().revision};
+  });
+  function history(keywordId){sync();if(!rawById(keywordId))fail("SEO_KEYWORD_NOT_FOUND",404);return db.prepare("SELECT * FROM seo_keyword_metrics WHERE keyword_id=? ORDER BY observed_at DESC LIMIT 1000").all(keywordId).map(row=>({...row,research:db.prepare("SELECT run_id,result_key,observation_json FROM seo_keyword_research_links WHERE metric_id=?").all(row.id).map(link=>({run_id:link.run_id,result_key:link.result_key,...parse(link.observation_json)}))}));}
+  return {sync,list,mutate,importRows,history,applyResearch};
 }
 
 function registerKeywordRoutes({app,auth,admin,noStore,audit,store}){
@@ -320,4 +352,4 @@ function registerKeywordRoutes({app,auth,admin,noStore,audit,store}){
   app.get("/api/seo/keywords/:id/history",auth,admin,noStore,handle((req,res)=>res.json({items:store.history(req.params.id)})));
 }
 
-module.exports={createKeywordStore,registerKeywordRoutes,priorityScore,parseCsv,exportCsv,validate};
+module.exports={createKeywordStore,registerKeywordRoutes,priorityScore,parseCsv,parseCsvRows,exportCsv,validate};

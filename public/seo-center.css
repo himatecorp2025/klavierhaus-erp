@@ -90,3 +90,29 @@
 #seoMeasureResults details,#seoGoogleResourceResults details{min-width:0;max-width:100%;overflow-wrap:anywhere}
 #seoMeasureResults summary{cursor:pointer;padding:8px 0}
 #seoInspectUrl{width:100%;min-width:0;max-width:100%;background:var(--surface-2);color:var(--ink)}
+
+/* Round 07 keyword research: measured values and responsive history */
+#seoResearchForm,#seoResearchConfig,#seoResearchCsv{display:grid;gap:12px;min-width:0}
+#seoResearchResults,#seoResearchTable{min-width:0;max-width:100%}
+#seoResearchHistory,#seoResearchForm select{width:100%;min-width:0;max-width:100%}
+.seo-research-table{min-width:920px}
+.seo-research-table td:first-child{width:40px}
+.seo-research-table input[type=checkbox]{width:20px;height:20px;min-height:20px;accent-color:var(--accent)}
+.seo-research-table small{display:block;color:var(--muted);margin-top:5px}
+.seo-research-monthly{min-width:210px}
+.seo-research-monthly summary{cursor:pointer;font-size:12px;line-height:1.5}
+.seo-research-monthly .seo-measure-table{min-width:0;font-size:11px}
+.seo-research-monthly .seo-measure-table td,.seo-research-monthly .seo-measure-table th{padding:5px}
+.seo-research-bars{display:grid;gap:6px;margin:12px 0}
+.seo-research-bar{display:grid;grid-template-columns:58px minmax(30px,1fr) 60px;align-items:center;gap:6px;font-size:11px}
+.seo-research-bar strong{text-align:right;overflow-wrap:anywhere}
+.seo-research-track{background:var(--surface-2);height:8px;overflow:hidden;border-radius:4px}
+.seo-research-track>div{height:100%;background:var(--accent);border-radius:4px}
+
+.seo-research-table{min-width:650px}
+.seo-research-detail-button{display:block;min-height:32px;margin-top:8px;font-size:12px}
+.seo-research-detail{min-width:0;max-width:100%;padding:14px;border:1px solid var(--line);border-radius:10px}
+.seo-research-detail[hidden]{display:none}
+.seo-research-detail .seo-research-monthly{min-width:0}
+.seo-research-detail .seo-research-bar{grid-template-columns:64px minmax(30px,1fr) minmax(58px,auto);font-size:13px}
+.seo-research-detail .seo-measure-table{min-width:0}

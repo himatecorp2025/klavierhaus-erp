@@ -84,7 +84,7 @@ test("scoped settings save preserves other pages, deduplicates, validates, detec
   assert.equal((await request("/api/seo/settings",{method:"PATCH",body:{scope:"page",revision:page.data.revision,page_key:"unknown",en:[],hu:[]}})).status,404);
 });
 test("SEO asset delivery and PWA shell include the same versioned module",async()=>{
-  for(const asset of ["/seo-center.js","/seo-center.css","/seo-pages.js","/seo-measurements.js"]){
+  for(const asset of ["/seo-center.js","/seo-center.css","/seo-pages.js","/seo-measurements.js","/seo-research.js"]){
     const res=await fetch(origin+asset);assert.equal(res.status,200);assert.match(res.headers.get("cache-control"),/no-cache/);await res.text();
   }
   const html=await(await fetch(origin+"/")).text(),sw=await(await fetch(origin+"/service-worker.js")).text();
@@ -279,7 +279,7 @@ test("verified SQLite pre-migration backup retains exact legacy settings",async(
   const runInit=()=>spawnSync(process.execPath,[path.join(root,"server","init-db.js")],{cwd:root,env:migrationEnv,encoding:"utf8"});
   const init=runInit();assert.equal(init.status,0,init.stdout+"\n"+init.stderr);
   const old=new Database(oldDb);
-  old.exec("DROP TABLE seo_keyword_metrics; DROP TABLE seo_page_keywords; DROP TABLE seo_keywords; DROP TABLE seo_keyword_state;");
+  old.exec("DROP TABLE seo_keyword_research_links; DROP TABLE seo_keyword_research_runs; DROP TABLE seo_keyword_geo_targets; DROP TABLE seo_keyword_metrics; DROP TABLE seo_page_keywords; DROP TABLE seo_keywords; DROP TABLE seo_keyword_state;");
   const original=JSON.stringify({enabled:true,global_keywords_en:["Original Legacy Keyword"],global_keywords_hu:["Eredeti kulcsszó"],page_keywords_en:{story:["Historical page keyword"]},page_keywords_hu:{}});
   old.prepare("INSERT INTO app_settings(setting_key,setting_value,updated_by) VALUES(?,?,?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value").run("website_seo_settings",original,"legacy");
   old.close();
@@ -672,4 +672,202 @@ test("actual Chrome SEO search, indexing and integrations screens render saved m
     assert.ok(!await evaluate("document.querySelector('#seoContent').innerText.includes('clarity-fixture-token')"));
     assert.deepEqual(errors,[]);
   });
+});
+
+
+test("Keyword Planner access is explicit and research routes enforce permissions",async()=>{
+  for(const url of ["/api/seo/research/config","/api/seo/research/history"]){
+    for(const [auth,status] of [[null,401],[worker,403],[manager,403]])assert.equal((await request(url,{auth})).status,status);
+    assert.equal((await request(url)).status,200);
+  }
+  assert.equal((await request("/api/seo/research/config")).data.status,"BLOCKED_EXTERNAL_CONFIGURATION");
+  assert.equal((await request("/api/seo/keywords/research",{method:"POST",body:{}})).status,409);
+  assert.equal((await request("/api/seo/research/config",{method:"PUT",body:{enabled:true,customer_id:"1234567890"}})).status,403);
+  assert.equal((await request("/api/seo/research/config",{auth:superadmin,method:"PUT",body:{enabled:true,customer_id:"bad"}})).status,400);
+  const readonly=await request("/api/marketing/google/connect",{auth:superadmin,method:"POST",body:{}});
+  assert.equal(readonly.status,200);assert.ok(!new URL(readonly.data.authorization_url).searchParams.get("scope").includes("/auth/adwords"));
+  const opted=await request("/api/marketing/google/connect",{auth:superadmin,method:"POST",body:{keyword_planning:true}});
+  assert.equal(opted.status,200);assert.ok(new URL(opted.data.authorization_url).searchParams.get("scope").split(" ").includes("https://www.googleapis.com/auth/adwords"));
+});
+
+test("Keyword Planner REST fixtures, verified market targeting, grouped variants, cache and actual catalogue score",{timeout:30000},async()=>{
+  const {createIntegrationCipher}=require("../server/system-integrations"),{monthRange,ADS_SCOPE,VERSION}=require("../server/seo-keyword-research");
+  const cipher=createIntegrationCipher(env),oauth=db.prepare("SELECT encrypted_secret FROM website_integration_settings WHERE provider='GOOGLE_OAUTH'").get();
+  const tokens=JSON.parse(cipher.decrypt(oauth.encrypted_secret));tokens.tokens.scope+=" "+ADS_SCOPE;
+  db.prepare("UPDATE website_integration_settings SET encrypted_secret=? WHERE provider='GOOGLE_OAUTH'").run(cipher.encrypt(JSON.stringify(tokens)));
+  const config=await request("/api/seo/research/config",{auth:superadmin,method:"PUT",body:{enabled:true,customer_id:"123-456-7890",login_customer_id:"9876543210"}});
+  assert.equal(config.status,200);assert.equal(config.data.status,"READY");assert.equal(config.data.api_version,"v26");
+  const range=monthRange({}),months=["JANUARY","FEBRUARY","MARCH","APRIL","MAY","JUNE","JULY","AUGUST","SEPTEMBER","OCTOBER","NOVEMBER","DECEMBER"];
+  const [y,m]=range.end_month.split("-").map(Number),end=y*12+m-1;
+  const monthly=Array.from({length:6},(_,i)=>{const n=end-5+i;return {year:String(Math.floor(n/12)),month:months[n%12],monthlySearches:i<3?"100":"200"};});
+  const realFetch=global.fetch,calls=[];let reject=false;
+  global.fetch=async(url,init={})=>{
+    const u=new URL(String(url));if(u.hostname==="127.0.0.1"||u.hostname==="localhost")return realFetch(url,init);
+    assert.equal(u.origin,"https://googleads.googleapis.com");assert.equal(init.method,"POST");assert.equal(init.headers.Authorization,"Bearer fixture-access");assert.equal(init.headers["login-customer-id"],"9876543210");assert.equal(init.headers["developer-token"],undefined);
+    const body=JSON.parse(init.body);calls.push({path:u.pathname,body});
+    if(reject)return Response.json({error:{message:"private account details",details:[{errors:[{errorCode:{authorizationError:"CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION"}}]}]}},{status:403});
+    if(u.pathname==="/v26/geoTargetConstants:suggest"){
+      assert.equal(body.countryCode,"US");assert.deepEqual(body.locationNames.names,["New York"]);
+      return Response.json({geoTargetConstantSuggestions:[
+        {geoTargetConstant:{resourceName:"geoTargetConstants/111",name:"New York",canonicalName:"New York, New York, United States",countryCode:"US",targetType:"City",status:"ENABLED"}},
+        {geoTargetConstant:{resourceName:"geoTargetConstants/222",name:"New York",canonicalName:"New York, United States",countryCode:"US",targetType:"State",status:"ENABLED"}},
+        {geoTargetConstant:{resourceName:"geoTargetConstants/333",name:"New York",countryCode:"US",targetType:"City",status:"REMOVAL_PLANNED"}},
+        {geoTargetConstant:{resourceName:"geoTargetConstants/444",name:"Other",countryCode:"CA",targetType:"City",status:"ENABLED"}}
+      ]});
+    }
+    assert.equal(body.keywordPlanNetwork,"GOOGLE_SEARCH");assert.deepEqual(body.geoTargetConstants,["geoTargetConstants/111"]);assert.equal(body.language,"languageConstants/1000");assert.ok(body.historicalMetricsOptions.yearMonthRange.start);
+    if(u.pathname==="/v26/customers/1234567890:generateKeywordHistoricalMetrics"){
+      assert.ok(body.keywords.includes("Fixture piano tuning"));return Response.json({results:[
+        {text:"Fixture piano tuning",closeVariants:["Fixture piano tunings"],keywordMetrics:{avgMonthlySearches:"150",competition:"MEDIUM",competitionIndex:"42",monthlySearchVolumes:monthly}},
+        {text:"Fixture zero volume",keywordMetrics:{avgMonthlySearches:"0",competitionIndex:"0"}},
+        {text:"Fixture unknown volume",keywordMetrics:{}}
+      ]});
+    }
+    if(u.pathname==="/v26/customers/1234567890:generateKeywordIdeas"){
+      assert.equal(body.includeAdultKeywords,false);assert.deepEqual(body.keywordSeed.keywords,["Fixture piano"]);
+      return body.pageToken?Response.json({results:[{text:"Fixture piano second idea",keywordIdeaMetrics:{avgMonthlySearches:"50"}}],totalSize:"2"}):Response.json({results:[{text:"Fixture piano first idea",keywordIdeaMetrics:{avgMonthlySearches:"80"}}],totalSize:"2",nextPageToken:"fixture-next"});
+    }
+    throw Error("Unexpected external endpoint "+u.pathname);
+  };
+  try{
+    const geo=await request("/api/seo/research/geo",{method:"POST",body:{country:"US",name:"New York"}});
+    assert.equal(geo.status,200,JSON.stringify(geo.data));assert.equal(geo.data.items.length,2);
+    const city=geo.data.items.find(g=>g.target_type==="City");assert.equal(city.region,"New York, New York, United States [City]");
+    const geoAgain=await request("/api/seo/research/geo",{method:"POST",body:{country:"US",name:"New York"}});
+    assert.equal(geoAgain.data.cached,true);assert.equal(calls.length,1);
+    const base={language:"en",country:"US",geo_target:city.resource_name,...range};
+    assert.equal((await request("/api/seo/keywords/research",{method:"POST",body:{...base,geo_target:"geoTargetConstants/999",mode:"IDEAS",keywords:["test"]}})).status,409);
+    assert.equal((await request("/api/seo/keywords/research",{method:"POST",body:{...base,mode:"IDEAS",keywords:Array(21).fill("test")}})).status,400);
+    const existing=await request("/api/seo/keywords",{method:"POST",body:{phrase:"Fixture piano tuning",language:"en",country:"US",region:city.region,category:"Tuning",intent:"COMMERCIAL",priority:"HIGH",business_relevance:90,assignments:[]}});
+    assert.equal(existing.status,201,JSON.stringify(existing.data));
+    const input={...base,mode:"HISTORICAL",keywords:["Fixture piano tuning","Fixture piano tunings","Fixture zero volume","Fixture unknown volume","Fixture missing result"]};
+    const run=await request("/api/seo/keywords/research",{method:"POST",body:input});
+    assert.equal(run.status,200,JSON.stringify(run.data));assert.equal(run.data.result.rows.length,3);assert.equal(run.data.source,"GOOGLE_ADS_KEYWORD_PLANNER");
+    const measured=run.data.result.rows[0];assert.equal(measured.search_volume,150);assert.equal(measured.known_months,6);assert.equal(measured.total_months,12);assert.equal(measured.trend_percent,100);assert.equal(measured.monthly[0].searches,null);
+    assert.equal(run.data.result.rows[1].search_volume,0);assert.equal(run.data.result.rows[2].search_volume,null);
+    assert.deepEqual(run.data.result.unmatched,["Fixture missing result"]);
+    const cached=await request("/api/seo/keywords/research",{method:"POST",body:input});
+    assert.equal(cached.data.id,run.data.id);assert.equal(cached.data.cached,true);
+    assert.equal((await request("/api/seo/keywords/research",{method:"POST",body:{...input,force:true}})).status,429);
+    const applyUrl="/api/seo/research/history/"+run.data.id+"/apply";
+    assert.equal((await request(applyUrl,{method:"POST",body:{keys:[measured.key]}})).status,400);
+    assert.equal((await request(applyUrl,{method:"POST",body:{confirm:true,keys:["forged"]}})).status,404);
+    const applied=await request(applyUrl,{method:"POST",body:{confirm:true,keys:run.data.result.rows.map(r=>r.key)}});
+    assert.equal(applied.status,200,JSON.stringify(applied.data));assert.equal(applied.data.created,2);assert.equal(applied.data.linked,3);
+    const row=applied.data.items[0];assert.equal(row.id,existing.data.id);assert.equal(row.category,"Tuning");assert.equal(row.priority,"HIGH");
+    assert.equal(row.metrics.search_volume,150);assert.equal(row.metrics.ads_competition_index,42);assert.equal(row.metrics.trend_percent,100);assert.equal(row.metrics.average_position,null);
+    assert.equal(row.computed_priority.coverage,80);assert.equal(row.computed_priority.status,"PARTIAL");
+    assert.equal(row.research_observation.close_variants[0],"Fixture piano tunings");assert.deepEqual(row.assignments,[]);
+    const hist=(await request("/api/seo/keywords/"+row.id+"/history")).data.items;assert.equal(hist.length,1);assert.equal(hist[0].research[0].run_id,run.data.id);
+    assert.equal((await request("/api/seo/keywords?q=Fixture%20piano%20tunings")).data.total,0);
+    const repeated=await request(applyUrl,{method:"POST",body:{confirm:true,keys:[measured.key]}});assert.equal(repeated.data.already,1);assert.equal(repeated.data.linked,0);
+    assert.equal(db.prepare("SELECT COUNT(*) n FROM seo_keyword_metrics WHERE keyword_id=?").get(row.id).n,1);
+    db.prepare("UPDATE seo_keyword_research_runs SET started_at='2025-01-01T00:00:00Z' WHERE source='GOOGLE_ADS_KEYWORD_PLANNER'").run();
+    const ideas=await request("/api/seo/keywords/research",{method:"POST",body:{...base,mode:"IDEAS",keywords:["Fixture piano"]}});
+    assert.equal(ideas.status,200,JSON.stringify(ideas.data));assert.equal(ideas.data.result.pages,2);assert.equal(ideas.data.result.rows.length,2);assert.equal(ideas.data.result.truncated,false);
+    db.prepare("UPDATE seo_keyword_research_runs SET started_at='2025-01-01T00:00:00Z' WHERE source='GOOGLE_ADS_KEYWORD_PLANNER'").run();
+    reject=true;
+    const failed=await request("/api/seo/keywords/research",{method:"POST",body:{...input,force:true}});
+    assert.equal(failed.status,502);assert.equal(failed.data.error,"SEO_RESEARCH_ACCESS_DENIED");assert.ok(!JSON.stringify(failed.data).includes("private account details"));
+    const saved=await request("/api/seo/research/history/"+run.data.id);assert.equal(saved.data.result.rows[0].search_volume,150);
+    assert.equal((await request("/api/seo/research/config")).data.last_attempt.error_code,"SEO_RESEARCH_ACCESS_DENIED");
+    const count=calls.length;
+    await request("/api/seo/research/config",{auth:superadmin,method:"PUT",body:{enabled:false,customer_id:"1234567890",login_customer_id:"9876543210"}});
+    assert.equal((await request("/api/seo/keywords/research",{method:"POST",body:input})).status,409);assert.equal(calls.length,count);
+    await request("/api/seo/research/config",{auth:superadmin,method:"PUT",body:{enabled:true,customer_id:"1234567890",login_customer_id:"9876543210"}});
+    assert.equal(VERSION,"v26");
+  }finally{global.fetch=realFetch;}
+});
+
+test("declared volume CSV preserves intervals, validation, provenance, idempotency and website snapshot",async()=>{
+  const {monthRange}=require("../server/seo-keyword-research"),range=monthRange({});
+  const body={language:"hu",country:"HU",region:"",...range,source_reference:"Isolated Keyword Planner fixture",export_date:new Date().toISOString().slice(0,10),csv:"phrase;avg_monthly_searches;competition;competition_index;"+range.start_month+"\r\nFixture CSV exact;120;LOW;12;10\r\nFixture CSV range;100-1000;;;\r\n"};
+  const before=db.prepare("SELECT COUNT(*) n FROM seo_keyword_research_runs").get().n;
+  const pre=await request("/api/seo/research/import",{method:"POST",body:{...body,preview:true}});
+  assert.equal(pre.status,200,JSON.stringify(pre.data));assert.equal(pre.data.result.rows.length,2);assert.equal(pre.data.result.rows[1].search_volume,null);assert.equal(pre.data.result.rows[1].volume_min,100);assert.equal(pre.data.result.rows[1].volume_max,1000);assert.equal(pre.data.result.rows[0].trend_percent,null);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM seo_keyword_research_runs").get().n,before);
+  assert.equal((await request("/api/seo/research/import",{method:"POST",body:{...body,digest:pre.data.digest}})).status,409);
+  assert.equal((await request("/api/seo/research/import",{method:"POST",body:{...body,source_reference:"Changed",digest:pre.data.digest,attest:true}})).status,409);
+  assert.equal((await request("/api/seo/research/import",{method:"POST",body:{...body,csv:"phrase,avg_monthly_searches\nWrong,1000-100",preview:true}})).status,400);
+  assert.equal((await request("/api/seo/research/import",{method:"POST",body:{...body,csv:"phrase,avg_monthly_searches\nDuplicate,100\n duplicate ,200",preview:true}})).status,400);
+  const saved=await request("/api/seo/research/import",{method:"POST",body:{...body,digest:pre.data.digest,attest:true}});
+  assert.equal(saved.status,200,JSON.stringify(saved.data));assert.equal(saved.data.source,"KEYWORD_PLANNER_CSV_DECLARED");assert.equal(saved.data.request.provenance,"ADMIN_DECLARED_NOT_PROVIDER_VERIFIED");
+  const duplicate=await request("/api/seo/research/import",{method:"POST",body:{...body,digest:pre.data.digest,attest:true}});assert.equal(duplicate.data.id,saved.data.id);
+  const applied=await request("/api/seo/research/history/"+saved.data.id+"/apply",{method:"POST",body:{confirm:true,keys:saved.data.result.rows.map(r=>r.key)}});
+  assert.equal(applied.status,200,JSON.stringify(applied.data));assert.equal(applied.data.items[0].metrics.search_volume,120);assert.equal(applied.data.items[1].metrics.search_volume,null);
+  assert.equal(applied.data.items[1].research_observation.volume_max,1000);assert.equal(applied.data.items[1].computed_priority.coverage,0);assert.deepEqual(applied.data.items[0].assignments,[]);
+  const conflictBody={...body,csv:"phrase,avg_monthly_searches\nFixture new rollback,200\nFixture CSV exact,999"};
+  const cp=await request("/api/seo/research/import",{method:"POST",body:{...conflictBody,preview:true}});
+  const conflictRun=await request("/api/seo/research/import",{method:"POST",body:{...conflictBody,digest:cp.data.digest,attest:true}});
+  const conflict=await request("/api/seo/research/history/"+conflictRun.data.id+"/apply",{method:"POST",body:{confirm:true,keys:conflictRun.data.result.rows.map(r=>r.key)}});
+  assert.equal(conflict.status,409);assert.equal(conflict.data.error,"SEO_RESEARCH_OBSERVATION_CONFLICT");
+  assert.equal((await request("/api/seo/keywords?q=Fixture%20new%20rollback")).data.total,0);
+  const {buildSnapshot,restoreSnapshot}=require("../server/website-backup-reset"),snapshot=buildSnapshot(db,{scope:"all"});
+  const count=db.prepare("SELECT COUNT(*) n FROM seo_keyword_research_links").get().n;
+  assert.ok(snapshot.tables.seo_keyword_research_runs.length>=3);assert.equal(snapshot.tables.seo_keyword_research_links.length,count);
+  restoreSnapshot(db,snapshot);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM seo_keyword_research_links").get().n,count);
+  assert.deepEqual(db.pragma("foreign_key_check"),[]);
+  const restored=(await request("/api/seo/keywords?q=Fixture%20CSV%20range")).data.items[0];
+  assert.equal(restored.research_observation.volume_max,1000);
+  assert.equal(restored.metrics.search_volume,null);
+});
+
+test("actual Chrome research screen loads saved rows, monthly detail and imports attested CSV",{timeout:60000},async()=>{
+  await browserRun(async({send,evaluate,wait,errors})=>{
+    await send("Page.addScriptToEvaluateOnNewDocument",{source:"if(location.origin==="+JSON.stringify(origin)+"){sessionStorage.setItem('kh_token',"+JSON.stringify(superadmin)+");localStorage.setItem('kh_language','en');window.confirm=()=>true;}"});
+    await send("Emulation.setDeviceMetricsOverride",{width:1440,height:900,deviceScaleFactor:1,mobile:false});
+    await send("Page.navigate",{url:origin+"/#seo"});await wait("!!document.querySelector('.seo-metric')","overview");
+    await evaluate("document.querySelector('[data-seo-tab=research]').click()");
+    await wait("!!document.querySelector('#seoResearchForm')","research screen");
+    const run=db.prepare("SELECT id FROM seo_keyword_research_runs WHERE source='GOOGLE_ADS_KEYWORD_PLANNER' AND status='SUCCESS' AND json_extract(request_json,'$.mode')='HISTORICAL'").get();
+    await evaluate("(()=>{document.querySelector('#seoResearchHistory').value="+JSON.stringify(run.id)+";document.querySelector('#seoResearchLoad').click();return true})()");
+    await wait("document.querySelector('#seoResearchResults')?.innerText.includes('Fixture piano tuning')","historical results");
+    await evaluate("document.querySelector('[data-research-monthly]').click()");
+    await wait("!!document.querySelector('#seoResearchMonthlyPanel .seo-research-bars')","monthly detail");
+    assert.equal(await evaluate("document.querySelector('.seo-research-monthly .seo-research-bars').children.length"),12);
+    const evidence=process.env.SEO_BROWSER_EVIDENCE;
+    for(const [width,height] of [[1440,900],[1024,768],[768,1024],[390,844],[320,720]]){
+      await send("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});await sleep(100);
+      assert.ok(await evaluate("(()=>{const e=document.querySelector('.seo-layout');return e&&e.scrollWidth<=e.clientWidth+2})()"),"research layout overflow "+width);
+      if(evidence&&(width===1440||width===390)){await evaluate("document.querySelector('#seoResearchMonthlyPanel').scrollIntoView()");const snap=await send("Page.captureScreenshot",{format:"png"});fs.writeFileSync(path.join(evidence,"seo-research-"+width+".png"),Buffer.from(snap.data,"base64"));}
+    }
+    await evaluate("(()=>{const f=document.querySelector('#seoResearchCsv');f.elements.source_reference.value='Browser fixture export';const dt=new DataTransfer();dt.items.add(new File(['phrase,avg_monthly_searches\\nBrowser research keyword,70'],'fixture.csv',{type:'text/csv'}));f.elements.file.files=dt.files;f.elements.file.dispatchEvent(new Event('change',{bubbles:true}));f.requestSubmit();return true})()");
+    await wait("document.querySelector('#seoResearchResults')?.innerText.includes('Browser research keyword')","CSV preview");
+    assert.equal(await evaluate("document.querySelector('#seoResearchImport').disabled"),true);
+    await evaluate("document.querySelector('#seoResearchCsv [name=attest]').click()");
+    await wait("!document.querySelector('#seoResearchImport').disabled","attested preview");
+    await evaluate("document.querySelector('#seoResearchImport').click()");
+    await wait("!!document.querySelector('#seoResearchResults [data-research-key]')","saved CSV");
+    await evaluate("document.querySelector('[data-research-key]').click();document.querySelector('#seoResearchApply').click()");
+    await wait("document.querySelector('#seoResearchApplyMessage')?.innerText.includes('Linked observations: 1')","linked CSV");
+    const found=(await request("/api/seo/keywords?q=Browser%20research%20keyword")).data.items[0];
+    assert.equal(found.metrics.search_volume,70);assert.deepEqual(found.assignments,[]);
+    assert.deepEqual(errors,[]);
+  });
+});
+
+
+test("round 07 migration preserves existing catalogue and verifies pre-schema backup",()=>{
+  const dir=path.join(temp,"research-migration");fs.mkdirSync(dir,{recursive:true});
+  const oldDb=path.join(dir,"old.sqlite"),backupDir=path.join(dir,"backups"),migrationEnv={...env,DB_PATH:oldDb,BACKUP_DIR:backupDir,UPLOAD_DIR:path.join(dir,"uploads")};
+  const runInit=()=>spawnSync(process.execPath,[path.join(root,"server","init-db.js")],{cwd:root,env:migrationEnv,encoding:"utf8"});
+  const init=runInit();assert.equal(init.status,0,init.stdout+"\n"+init.stderr);
+  const old=new Database(oldDb);
+  try{
+    old.exec("DROP TABLE seo_keyword_research_links; DROP TABLE seo_keyword_research_runs; DROP TABLE seo_keyword_geo_targets;");
+    old.prepare("INSERT INTO seo_keywords(id,phrase,phrase_key,language,country,source,revision) VALUES('preserved-key','Existing measured phrase','existing measured phrase','en','US','MANUAL','old-rev')").run();
+    old.prepare("INSERT INTO seo_keyword_metrics(id,keyword_id,source,observed_at,search_volume) VALUES('preserved-measurement','preserved-key','PREVIOUS_MEASUREMENT','2026-01-01T00:00:00Z',42)").run();
+  }finally{old.close();}
+  const migrated=runInit();assert.equal(migrated.status,0,migrated.stdout+"\n"+migrated.stderr);
+  const names=fs.readdirSync(backupDir).filter(x=>x.startsWith("seo-keyword-research-pre-migration-"));assert.equal(names.length,1);
+  const backup=new Database(path.join(backupDir,names[0]),{readonly:true});
+  try{assert.equal(backup.pragma("integrity_check",{simple:true}),"ok");assert.equal(backup.prepare("SELECT search_volume FROM seo_keyword_metrics WHERE id='preserved-measurement'").get().search_volume,42);}finally{backup.close();}
+  const current=new Database(oldDb);
+  try{
+    assert.equal(current.prepare("SELECT revision FROM seo_keywords WHERE id='preserved-key'").get().revision,"old-rev");
+    assert.equal(current.prepare("SELECT search_volume FROM seo_keyword_metrics WHERE id='preserved-measurement'").get().search_volume,42);
+    assert.equal(current.prepare("SELECT COUNT(*) n FROM seo_keyword_research_runs").get().n,0);
+    assert.deepEqual(current.pragma("foreign_key_check"),[]);
+  }finally{current.close();}
 });
