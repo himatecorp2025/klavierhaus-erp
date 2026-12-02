@@ -10,7 +10,7 @@ const seoCenterTabs = [
   ["competitors","Competitors","Versenytársak"],
   ["search","Search Performance","Keresési teljesítmény"],
   ["indexing","Indexing","Indexelés"],
-  ["audit","Technical Audit","Technikai audit",9],
+  ["audit","Technical Audit","Technikai audit"],
   ["performance","Performance","Teljesítmény",10],
   ["alerts","Alerts","Hibajelzések",10],
   ["reports","Reports","Riportok",11],
@@ -34,6 +34,7 @@ function seoResetSession() {
   seoMeasurementReset();
   seoResearchReset();
   seoCompetitorReset();
+  seoAuditReset();
   Object.assign(seoCenterState,{section:"overview",page:"home",owner:null,token:null,draft:null,saving:false});
 }
 function seoKeywordDraftDirty() {
@@ -80,7 +81,7 @@ function seoOverviewMarkup(data) {
     seoMetric(seoText("Published artists","Publikált művészek"),counts.published_artists)
   ].join("")+'</div><p class="seo-help">'+seoText("Keyword publication: ","Kulcsszó-publikálás: ")+(config.enabled?seoText("Enabled","Engedélyezett"):seoText("Disabled","Kikapcsolt"))+' · '+(config.source==="SAVED"?seoText("Saved settings","Mentett beállítások"):seoText("Bundled defaults","Alapértelmezett adatok"))+' · '+seoDate(config.updated_at)+'</p></section>'+
   '<section class="seo-section"><h2>'+seoText("Search and audit measurements","Keresési és auditmérések")+'</h2><div class="seo-metrics">'+[
-    seoMetric("SEO Health Score",metrics.seo_health_score,seoStatus("NOT_MEASURED")),
+    seoMetric("SEO Health Score",metrics.seo_health_score,metrics.seo_health_score==null?seoStatus("NOT_MEASURED"):seoAuditScoreStatus(data.audit_observation?.last_measurement?.summary?.score_status)),
     seoMetric(seoText("Google PASS (inspected sample)","Google PASS (ellenőrzött minta)"),data.provider_observations?.indexing?.checked_urls?data.provider_observations.indexing.verdict_pass:null,seoText("Inspected URLs: ","Ellenőrzött URL-ek: ")+esc(data.provider_observations?.indexing?.checked_urls||0)),
     seoMetric(seoText("Clicks","Kattintások"),metrics.clicks,seoStatus(metrics.status)),
     seoMetric(seoText("Impressions","Megjelenések"),metrics.impressions,seoStatus(metrics.status)),
@@ -182,6 +183,7 @@ async function renderSeoCenter() {
   }));
   try{
     if(tab[3]){host.innerHTML=seoPendingMarkup(tab);return;}
+    if(tab[0]==="audit"){await seoRenderAudit(host,valid);return;}
     if(tab[0]==="competitors"){await seoRenderCompetitors(host,valid);return;}
     if(tab[0]==="research"){await seoRenderResearch(host,valid);return;}
     if(tab[0]==="search"){await seoRenderSearch(host,valid);return;}

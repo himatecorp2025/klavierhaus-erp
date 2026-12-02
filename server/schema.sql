@@ -1915,3 +1915,74 @@ CREATE TABLE IF NOT EXISTS seo_competitor_external_reports (
   UNIQUE(competitor_id,digest)
 );
 CREATE INDEX IF NOT EXISTS idx_seo_competitor_external_history ON seo_competitor_external_reports(competitor_id,observed_date DESC);
+
+-- Resumable, immutable SEO audit observations and verification-driven issues.
+CREATE TABLE IF NOT EXISTS seo_audit_runs (
+  id TEXT PRIMARY KEY,
+  origin TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('PENDING','RUNNING','COMPLETE','PARTIAL','ERROR','CANCELLED')),
+  request_json TEXT NOT NULL,
+  site_json TEXT,
+  summary_json TEXT,
+  lease_token TEXT,
+  lease_until TEXT,
+  error_code TEXT,
+  created_by TEXT,
+  started_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_seo_audit_runs_history ON seo_audit_runs(started_at DESC);
+CREATE TABLE IF NOT EXISTS seo_audit_pages (
+  run_id TEXT NOT NULL REFERENCES seo_audit_runs(id) ON DELETE CASCADE,
+  url TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK(kind IN ('PUBLISHED','DISCOVERED','REDIRECT','EXTERNAL')),
+  expected_json TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('PENDING','DONE')),
+  result_json TEXT,
+  observed_at TEXT,
+  PRIMARY KEY(run_id,url)
+);
+CREATE INDEX IF NOT EXISTS idx_seo_audit_pages_pending ON seo_audit_pages(run_id,status,kind);
+CREATE TABLE IF NOT EXISTS seo_audit_results (
+  run_id TEXT NOT NULL REFERENCES seo_audit_runs(id) ON DELETE CASCADE,
+  code TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  category TEXT NOT NULL,
+  severity TEXT NOT NULL CHECK(severity IN ('CRITICAL','HIGH','MEDIUM','LOW','INFO')),
+  outcome TEXT NOT NULL CHECK(outcome IN ('PASS','FAIL','UNKNOWN','NA')),
+  scored INTEGER NOT NULL CHECK(scored IN (0,1)),
+  detail_json TEXT NOT NULL,
+  PRIMARY KEY(run_id,code,subject)
+);
+CREATE TABLE IF NOT EXISTS seo_issues (
+  id TEXT PRIMARY KEY,
+  code TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  category TEXT NOT NULL,
+  severity TEXT NOT NULL CHECK(severity IN ('CRITICAL','HIGH','MEDIUM','LOW','INFO')),
+  state TEXT NOT NULL CHECK(state IN ('OPEN','IN_PROGRESS','VERIFICATION','RESOLVED')),
+  first_seen_at TEXT NOT NULL,
+  last_seen_at TEXT NOT NULL,
+  last_checked_at TEXT NOT NULL,
+  last_run_id TEXT NOT NULL REFERENCES seo_audit_runs(id),
+  occurrence_count INTEGER NOT NULL DEFAULT 1,
+  detail_json TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  resolved_at TEXT,
+  revision TEXT NOT NULL,
+  UNIQUE(code,subject)
+);
+CREATE INDEX IF NOT EXISTS idx_seo_issues_state ON seo_issues(state,severity,last_seen_at DESC);
+CREATE TABLE IF NOT EXISTS seo_issue_events (
+  id TEXT PRIMARY KEY,
+  issue_id TEXT NOT NULL REFERENCES seo_issues(id) ON DELETE CASCADE,
+  run_id TEXT REFERENCES seo_audit_runs(id),
+  event TEXT NOT NULL,
+  from_state TEXT,
+  to_state TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  actor TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_seo_issue_events ON seo_issue_events(issue_id,created_at DESC);

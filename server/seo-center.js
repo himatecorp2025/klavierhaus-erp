@@ -10,6 +10,7 @@ const {pageEntries}=require("./seo-page-registry");
 const {registerSeoMeasurementRoutes}=require("./seo-measurements");
 const {registerKeywordResearchRoutes}=require("./seo-keyword-research");
 const {registerCompetitorRoutes}=require("./seo-competitors");
+const {registerSeoAuditRoutes}=require("./seo-audit-engine");
 
 const KEY = "website_seo_settings";
 const ROUTES_KEY = "website_page_route_settings";
@@ -29,6 +30,7 @@ function registerSeoCenter({ app, db, auth, permit, requireSuperadmin, audit, en
   registerKeywordResearchRoutes({app,db,store:keywordStore,auth,admin,requireSuperadmin,noStore,audit,env});
   registerCompetitorRoutes({app,db,store:keywordStore,auth,admin,noStore,audit,env,websiteBaseUrl});
   const measurementService=registerSeoMeasurementRoutes({app,db,auth,admin,requireSuperadmin,noStore,audit,env,websiteBaseUrl});
+  const auditService=registerSeoAuditRoutes({app,db,store:keywordStore,auth,admin,noStore,audit,env,websiteBaseUrl,measurementService});
   const read = () => {
     const row = db.prepare("SELECT setting_value,updated_at,updated_by FROM app_settings WHERE setting_key=?").get(KEY);
     const settings = normalizeSeoSettings(parse(row?.setting_value), !row);
@@ -61,13 +63,16 @@ function registerSeoCenter({ app, db, auth, permit, requireSuperadmin, audit, en
       visible_services: db.prepare("SELECT COUNT(*) AS n FROM website_services WHERE visible=1").get().n,
       published_artists: db.prepare("SELECT COUNT(*) AS n FROM website_artists WHERE published=1").get().n
     };
-    const observed=measurementService.overview();
+    const observed=measurementService.overview(),auditObservation=auditService.overview();
+    const auditSummary=auditObservation.last_measurement?.summary;
+    const currentAudit=auditObservation.latest_attempt?.id===auditObservation.last_measurement?.id&&!auditObservation.overdue;
     const search=observed.search.status==="MEASURED"?observed.search.measurement?.result?.totals:null;
     res.json({
       config: { enabled: settings.enabled, source: settings.updated_at ? "SAVED" : "DEFAULTS", updated_at: settings.updated_at },
       counts, integrations: integrations(),
-      measurements: { seo_health_score: null, indexed_urls: null, clicks: search?.clicks??null, impressions: search?.impressions??null, ctr: search?.ctr??null, average_position: search?.average_position??null, status: search?"MEASURED":"NOT_MEASURED" },
+      measurements: { seo_health_score: currentAudit?auditSummary?.score??null:null, indexed_urls: null, clicks: search?.clicks??null, impressions: search?.impressions??null, ctr: search?.ctr??null, average_position: search?.average_position??null, status: search?"MEASURED":"NOT_MEASURED" },
       provider_observations:observed,
+      audit_observation:auditObservation,
       generated_at: new Date().toISOString()
     });
   });

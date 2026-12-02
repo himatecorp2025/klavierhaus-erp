@@ -84,7 +84,7 @@ test("scoped settings save preserves other pages, deduplicates, validates, detec
   assert.equal((await request("/api/seo/settings",{method:"PATCH",body:{scope:"page",revision:page.data.revision,page_key:"unknown",en:[],hu:[]}})).status,404);
 });
 test("SEO asset delivery and PWA shell include the same versioned module",async()=>{
-  for(const asset of ["/seo-center.js","/seo-center.css","/seo-pages.js","/seo-measurements.js","/seo-research.js","/seo-competitors.js"]){
+  for(const asset of ["/seo-center.js","/seo-center.css","/seo-pages.js","/seo-measurements.js","/seo-research.js","/seo-competitors.js","/seo-audit.js"]){
     const res=await fetch(origin+asset);assert.equal(res.status,200);assert.match(res.headers.get("cache-control"),/no-cache/);await res.text();
   }
   const html=await(await fetch(origin+"/")).text(),sw=await(await fetch(origin+"/service-worker.js")).text();
@@ -1061,4 +1061,204 @@ test("actual Chrome external evidence CSV preview and confirmation",{timeout:600
   assert.ok(await evaluate("document.querySelector('#seoCompEvidenceResult').innerText.includes('210')"));
   assert.deepEqual(errors,[]);
  });
+});
+
+
+test("audit routes enforce administrator access, explicit run confirmation and persistent single-run reservation",async()=>{
+ for(const url of ["/api/seo/audits","/api/seo/audits/history","/api/seo/issues"]){
+  for(const [auth,status] of [[null,401],[worker,403],[manager,403]])assert.equal((await request(url,{auth})).status,status);
+  const r=await request(url);assert.equal(r.status,200);assert.equal(r.headers.get("cache-control"),"no-store");
+ }
+ assert.equal((await request("/api/seo/audits/run",{method:"POST",body:{}})).status,400);
+ assert.equal((await request("/api/seo/audits/run",{method:"POST",body:{confirm:true,external_links:"yes"}})).status,400);
+ const started=await request("/api/seo/audits/run",{method:"POST",body:{confirm:true,external_links:true,origin:"https://evil.example.com"}});
+ assert.equal(started.status,200,JSON.stringify(started.data));assert.equal(started.data.origin,"https://klavierhaus.com");assert.equal(started.data.status,"PENDING");assert.ok(started.data.progress.published>=24);assert.equal(started.data.summary,null);
+ assert.equal((await request("/api/seo/audits/run",{method:"POST",body:{confirm:true}})).status,409);
+ assert.equal((await request("/api/seo/audits/"+started.data.id+"/step",{method:"POST",auth:worker,body:{}})).status,403);
+ assert.equal((await request("/api/seo/audits/history/"+started.data.id+"/pages?limit=201")).status,400);
+});
+
+test("resumable full registry audit recognizes real findings and only successful verification resolves issues",{timeout:30000},async()=>{
+ const {inventory,createAuditService}=require("../server/seo-audit-engine"),{createAuditNetwork}=require("../server/seo-audit-network");
+ const own="https://klavierhaus.com",external="https://piano-competitor.example.com",NS="http://www.sitemaps.org/schemas/sitemap/0.9";
+ const scope=inventory(db,own),published=scope.rows.filter(p=>p.kind==="PUBLISHED"),byUrl=new Map(scope.rows.map(p=>[p.url,p]));
+ const rootPage=published.find(p=>p.url===own+"/"),otherPage=published.find(p=>p.expected.indexable&&p.expected.language==="en"&&p.url!==own+"/"),huPage=published.find(p=>p.expected.indexable&&p.expected.language==="hu");
+ assert.ok(rootPage&&otherPage&&huPage);
+ const response=(body="",status=200,headers={})=>({status,body,headers:{"content-type":"text/html; charset=utf-8",...headers},bytes:Buffer.byteLength(body),ttfb_ms:40,elapsed_ms:70});
+ const htmlEsc=s=>String(s).replaceAll("&","&amp;").replaceAll('"',"&quot;").replaceAll("<","&lt;").replaceAll(">","&gt;");
+ const sitemap=(urls)=>'<urlset xmlns="'+NS+'">'+urls.map(u=>'<url><loc>'+htmlEsc(u)+'</loc></url>').join("")+'</urlset>';
+ let mode="bad",now=Date.now(),calls=[],networkBlocked=false;
+ const network=createAuditNetwork({clock:()=>now,wait:async ms=>{now+=ms;},transport:async url=>{
+  calls.push(url);const u=new URL(url);
+  if(u.origin===external){
+   if(u.pathname==="/robots.txt")return response("User-agent: *\nAllow: /",200,{"content-type":"text/plain"});
+   if(u.pathname==="/audit-external")return response("",mode==="bad"||mode==="recur"?404:200);
+   throw Error("Unexpected external request "+url);
+  }
+  assert.equal(u.origin,own);
+  if(u.pathname==="/health")return response(JSON.stringify({status:"ok",service:"klavierhaus-public-website",indexing:mode==="bad"?"disabled":"enabled",erp_api:"configured"}),200,{"content-type":"application/json"});
+  if(u.pathname==="/robots.txt"){
+   let body="User-agent: *\nAllow: /\nSitemap: "+own+"/sitemap.xml\n";
+   if(mode==="bad")body+="User-agent: Googlebot\nDisallow: "+new URL(huPage.url).pathname+"\n";
+   if(mode==="unknown")body="User-agent: *\nDisallow: "+new URL(otherPage.url).pathname+"\n";
+   return response(body,200,{"content-type":"text/plain"});
+  }
+  if(u.pathname==="/sitemap.xml"){
+   let urls=published.filter(p=>p.expected.indexable).map(p=>p.url);
+   if(mode==="bad"){urls=urls.filter(x=>x!==otherPage.url);urls.push(own+"/audit-unexpected");}
+   return response(sitemap(urls),200,{"content-type":"application/xml"});
+  }
+  if(u.pathname==="/audit-fixture-missing"||u.pathname==="/audit-unexpected")return response("",404);
+  if(networkBlocked)return response("",429);
+  const page=byUrl.get(url);assert.ok(page,"unexpected target "+url);
+  if(page.kind==="REDIRECT")return response("",308,{location:page.expected.destination});
+  const e=page.expected,bad=mode==="bad"||mode==="recur",defect=bad&&url===otherPage.url,root=url===rootPage.url;
+  if(mode==="bad"&&url===huPage.url)return response("",404);
+  const title=defect?"":("Klavierhaus public page "+e.page_key+" "+e.language);
+  const canonical=defect?own+"/wrong-canonical":e.canonical;
+  const alt=defect?'<img src="/piano.png">':'<img src="/piano.png" alt="Piano">';
+  const links=root?published.filter(p=>p.url!==url).map(p=>'<a href="'+htmlEsc(p.url)+'">Public page</a>').join(""):'<a href="/">Home</a>';
+  const content='<html lang="'+e.language+'"><head><title>'+htmlEsc(title)+'</title><meta name="description" content="Detailed public page description for '+htmlEsc(e.page_key)+' '+e.language+' with relevant service information"><link rel="canonical" href="'+htmlEsc(canonical)+'">'+e.hreflang.map(h=>'<link rel="alternate" hreflang="'+h.language+'" href="'+htmlEsc(h.url)+'">').join("")+'<meta name="viewport" content="width=device-width, initial-scale=1"><meta property="og:title" content="Page"><script type="application/ld+json">{"@type":"WebPage"}</script>'+(defect?'<meta name="robots" content="noindex">':"")+'</head><body><main><h1>Public page</h1>'+alt+links+(root&&bad?'<a href="/audit-fixture-missing">Broken</a><a href="'+external+'/audit-external">External</a><a href="https://unapproved.example.com/private">Unapproved</a>':"")+'</main></body></html>';
+  return response(content);
+ }});
+ const measurement={status:()=>[{provider:"SEARCH_CONSOLE",status:"BLOCKED_EXTERNAL_CONFIGURATION",last_sync_at:null}],indexing:()=>({status:"BLOCKED_EXTERNAL_CONFIGURATION",items:[]})};
+ const service=createAuditService({db,store:{sync:()=>{}},websiteBaseUrl:env.WEBSITE_BASE_URL,origin:own,network,measurementService:measurement});
+ const advance=async start=>{
+  let run=start,rounds=0,done=0;
+  while(["PENDING","RUNNING"].includes(run.status)&&rounds++<30){
+   run=await service.step(run.id);assert.ok(run.progress.done>=done);done=run.progress.done;
+  }
+  assert.ok(["COMPLETE","PARTIAL"].includes(run.status),JSON.stringify({status:run.status,error:run.error_code,site:run.site}));
+  assert.equal(run.progress.done,run.progress.total);assert.ok(rounds>1);
+  return run;
+ };
+ const firstRow=(await request("/api/seo/audits")).data.active;
+ const first=await advance(firstRow);assert.equal(first.status,"PARTIAL");
+ assert.equal(first.summary.published_urls,published.length);assert.equal(first.summary.critical_cap,true);assert.ok(first.summary.score<=49);assert.ok(first.summary.coverage<100);
+ assert.ok(first.progress.total>first.progress.published);assert.ok(first.summary.unknown>0);
+ const rules=db.prepare("SELECT code,subject,outcome FROM seo_audit_results WHERE run_id=?").all(first.id);
+ const check=(code,subject,outcome)=>assert.ok(rules.some(r=>r.code===code&&r.subject===subject&&r.outcome===outcome),code+" "+subject+" "+outcome);
+ check("CONFIG_MISMATCH",own+"/","FAIL");check("NOINDEX",otherPage.url,"FAIL");check("TITLE_MISSING",otherPage.url,"FAIL");check("ALT_MISSING",otherPage.url,"FAIL");check("CANONICAL_WRONG",otherPage.url,"FAIL");check("SITEMAP_MISSING_URL",otherPage.url,"FAIL");check("HTTP_404",huPage.url,"FAIL");check("ROBOTS_BLOCK",huPage.url,"FAIL");check("BROKEN_INTERNAL_LINK",own+"/","FAIL");check("BROKEN_EXTERNAL_LINK",own+"/","FAIL");check("SITEMAP_UNEXPECTED_URL",own+"/audit-unexpected","FAIL");check("CWV_FIELD",otherPage.url,"UNKNOWN");
+ assert.ok(!calls.some(u=>u.includes("unapproved.example.com")||u.includes("/admin")||u.includes("/preview")));
+ const initialIssue=db.prepare("SELECT * FROM seo_issues WHERE code='TITLE_MISSING' AND subject=?").get(otherPage.url);
+ assert.ok(initialIssue);const issuePath="/api/seo/issues/"+initialIssue.id;
+ assert.equal((await request(issuePath,{auth:manager})).status,403);
+ assert.equal((await request(issuePath,{method:"PATCH",body:{revision:initialIssue.revision,state:"RESOLVED"}})).status,409);
+ assert.equal((await request(issuePath,{method:"PATCH",body:{revision:"stale",state:"VERIFICATION"}})).status,409);
+ const pending=await request(issuePath,{method:"PATCH",body:{revision:initialIssue.revision,state:"VERIFICATION",note:"Fixture fix applied"}});
+ assert.equal(pending.status,200);assert.equal(pending.data.state,"VERIFICATION");
+ assert.equal((await request("/api/seo/audits/history/"+first.id+"/results?outcome=FAIL&severity=CRITICAL")).data.items.every(r=>r.outcome==="FAIL"&&r.severity==="CRITICAL"),true);
+ const overview=await request("/api/seo/overview");assert.equal(overview.data.measurements.seo_health_score,first.summary.score);
+ assert.ok(!JSON.stringify((await request("/api/seo/audits/history/"+first.id)).data.site.robots).includes("User-agent"));
+ const age=id=>db.prepare("UPDATE seo_audit_runs SET started_at='2025-01-01T00:00:00.000Z' WHERE id=?").run(id);
+ age(first.id);
+ mode="unknown";now=Date.now();const unknown=await advance(service.start({confirm:true},"fixture"));
+ assert.equal(db.prepare("SELECT state FROM seo_issues WHERE id=?").get(initialIssue.id).state,"VERIFICATION");
+ assert.equal(db.prepare("SELECT outcome FROM seo_audit_results WHERE run_id=? AND code='TITLE_MISSING' AND subject=?").get(unknown.id,otherPage.url).outcome,"UNKNOWN");
+ age(unknown.id);
+ mode="fixed";now=Date.now();const fixedService=createAuditService({db,store:{sync:()=>{}},websiteBaseUrl:own,origin:own,network,measurementService:measurement});
+ // Same network, corrected configured origin. All verified checks may now resolve.
+ let fixed=fixedService.start({confirm:true},"fixture"),n=0;
+ while(fixed.status==="PENDING"&&n++<30)fixed=await fixedService.step(fixed.id);
+ assert.equal(fixed.status,"COMPLETE",JSON.stringify({status:fixed.status,error:fixed.error_code,summary:fixed.summary,site:fixed.site}));
+ const resolved=await request(issuePath);assert.equal(resolved.data.state,"RESOLVED");assert.equal(resolved.data.occurrence_count,1);assert.ok(resolved.data.events.some(e=>e.event==="VERIFIED_RESOLVED"));
+ assert.equal(db.prepare("SELECT state FROM seo_issues WHERE code='SITEMAP_UNEXPECTED_URL' AND subject=?").get(own+"/audit-unexpected").state,"RESOLVED");
+ assert.equal(db.prepare("SELECT state FROM seo_issues WHERE code='BROKEN_EXTERNAL_LINK' AND subject=?").get(own+"/").state,"RESOLVED");
+ assert.equal(fixed.summary.critical_cap,false);assert.ok(fixed.summary.score>first.summary.score);assert.equal(fixed.summary.score_status,"PROVISIONAL_LOWER_BOUND");
+ age(fixed.id);mode="recur";now=Date.now();let recur=fixedService.start({confirm:true},"fixture");n=0;
+ while(recur.status==="PENDING"&&n++<30)recur=await fixedService.step(recur.id);
+ assert.ok(["COMPLETE","PARTIAL"].includes(recur.status));
+ const reopened=await request(issuePath);assert.equal(reopened.data.state,"OPEN");assert.equal(reopened.data.occurrence_count,2);assert.ok(reopened.data.events.some(e=>e.event==="REOPENED"));
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM seo_issues WHERE code='TITLE_MISSING' AND subject=?").get(otherPage.url).n,1);
+ age(recur.id);mode="fixed";networkBlocked=true;now=Date.now();calls=[];
+ let limited=fixedService.start({confirm:true},"fixture");n=0;while(limited.status==="PENDING"&&n++<30)limited=await fixedService.step(limited.id);
+ assert.equal(limited.status,"PARTIAL");assert.ok(limited.site.restricted_origins.includes(own));
+ assert.equal(calls.filter(u=>!["/health","/robots.txt","/sitemap.xml"].includes(new URL(u).pathname)).length,1);
+ assert.equal(db.prepare("SELECT state FROM seo_issues WHERE id=?").get(initialIssue.id).state,"OPEN");
+ assert.deepEqual(db.pragma("foreign_key_check"),[]);
+ // Keep the first meaningful result available for the browser test.
+ age(limited.id);
+});
+
+test("actual Chrome technical audit, historical score, findings and verification workflow",{timeout:60000},async()=>{
+ await browserRun(async({send,evaluate,wait,errors})=>{
+  await send("Page.addScriptToEvaluateOnNewDocument",{source:"if(location.origin==="+JSON.stringify(origin)+"){sessionStorage.setItem('kh_token',"+JSON.stringify(admin)+");localStorage.setItem('kh_language','en');window.confirm=()=>true;}"});
+  await send("Emulation.setDeviceMetricsOverride",{width:1440,height:900,deviceScaleFactor:1,mobile:false});
+  await send("Page.navigate",{url:origin+"/#seo"});await wait("!!document.querySelector('.seo-metric')","overview");
+  await evaluate("document.querySelector('[data-seo-tab=audit]').click()");await wait("!!document.querySelector('#seoAuditHistory')","audit screen");
+  const saved=db.prepare("SELECT id FROM seo_audit_runs WHERE status='PARTIAL' AND json_extract(summary_json,'$.critical_cap')=1 AND json_extract(site_json,'$.health.indexing')='disabled'").get();
+  assert.ok(saved);
+  await evaluate("(()=>{document.querySelector('#seoAuditHistory').value="+JSON.stringify(saved.id)+";document.querySelector('#seoAuditLoad').click();return true})()");
+  await wait("seoAuditState.runId==="+JSON.stringify(saved.id)+" && document.querySelector('#seoAuditSummary')?.innerText.includes('Critical finding: the score is capped at 49')","weighted score");
+  assert.ok(await evaluate("document.querySelector('#seoAuditSummary').innerText.includes('49')"));
+  await evaluate("document.querySelector('[data-audit-view=checks]').click()");
+  await wait("!!document.querySelector('#seoAuditRows .seo-audit-row')","audit checks");
+  await evaluate("(()=>{const f=document.querySelector('#seoAuditFilters');f.elements.outcome.value='UNKNOWN';f.requestSubmit();return true})()");
+  await wait("document.querySelector('#seoAuditRows')?.innerText.includes('Not verified')","unknown filter");
+  await evaluate("document.querySelector('[data-audit-view=issues]').click()");
+  await wait("!!document.querySelector('[data-audit-issue]')","issue registry");
+  await evaluate("document.querySelector('[data-audit-issue]').click()");
+  await wait("!!document.querySelector('#seoAuditIssueForm')","issue workflow");
+  await evaluate("(()=>{const f=document.querySelector('#seoAuditIssueForm');f.elements.state.value='IN_PROGRESS';f.elements.note.value='Chrome fixture workflow';f.requestSubmit();return true})()");
+  await wait("document.querySelector('#seoAuditIssueDetail')?.innerText.includes('Chrome fixture workflow')","saved workflow");
+  const evidence=process.env.SEO_BROWSER_EVIDENCE;
+  for(const [width,height] of [[1440,900],[1024,768],[768,1024],[390,844],[320,720]]){
+   await send("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});await sleep(100);
+   assert.ok(await evaluate("(()=>{const e=document.querySelector('.seo-layout');return e&&e.scrollWidth<=e.clientWidth+2})()"),"audit layout overflow "+width);
+   if(evidence&&(width===1440||width===390)){await evaluate("document.querySelector('#seoAuditSummary').scrollIntoView()");const snap=await send("Page.captureScreenshot",{format:"png"});fs.writeFileSync(path.join(evidence,"seo-audit-"+width+".png"),Buffer.from(snap.data,"base64"));}
+  }
+  assert.deepEqual(errors,[]);
+ });
+});
+
+test("round 09 migration backs up preceding SEO tables and preserves data",()=>{
+ const dir=path.join(temp,"audit-migration");fs.mkdirSync(dir,{recursive:true});
+ const oldDb=path.join(dir,"old.sqlite"),backupDir=path.join(dir,"backups"),migrationEnv={...env,DB_PATH:oldDb,BACKUP_DIR:backupDir,UPLOAD_DIR:path.join(dir,"uploads")};
+ const runInit=()=>spawnSync(process.execPath,[path.join(root,"server","init-db.js")],{cwd:root,env:migrationEnv,encoding:"utf8"});
+ const init=runInit();assert.equal(init.status,0,init.stdout+"\n"+init.stderr);
+ const old=new Database(oldDb);
+ try{old.exec("DROP TABLE seo_issue_events; DROP TABLE seo_issues; DROP TABLE seo_audit_results; DROP TABLE seo_audit_pages; DROP TABLE seo_audit_runs;");old.prepare("INSERT INTO seo_keywords(id,phrase,phrase_key,language,source,revision) VALUES('preserved-audit-key','Preserved phrase','preserved phrase','en','MANUAL','old')").run();}finally{old.close();}
+ const migrated=runInit();assert.equal(migrated.status,0,migrated.stdout+"\n"+migrated.stderr);
+ const names=fs.readdirSync(backupDir).filter(x=>x.startsWith("seo-audit-pre-migration-"));assert.equal(names.length,1);
+ const backup=new Database(path.join(backupDir,names[0]),{readonly:true});
+ try{assert.equal(backup.pragma("integrity_check",{simple:true}),"ok");assert.equal(backup.prepare("SELECT phrase FROM seo_keywords WHERE id='preserved-audit-key'").get().phrase,"Preserved phrase");}finally{backup.close();}
+ const current=new Database(oldDb);
+ try{assert.equal(current.prepare("SELECT COUNT(*) n FROM seo_audit_runs").get().n,0);assert.equal(current.prepare("SELECT revision FROM seo_keywords WHERE id='preserved-audit-key'").get().revision,"old");assert.deepEqual(current.pragma("foreign_key_check"),[]);}finally{current.close();}
+});
+
+
+test("actual ERP audit step honors live-equivalent robots fixture without issuing content requests",{timeout:30000},async()=>{
+ const https=require("node:https"),dns=require("node:dns").promises,{EventEmitter}=require("node:events"),{Readable}=require("node:stream");
+ const priorRequest=https.request,priorLookup=dns.lookup,calls=[];
+ https.request=function(options,callback){
+  if(options.hostname!=="klavierhaus.com")return priorRequest.call(this,options,callback);
+  calls.push(options.path);const req=new EventEmitter();req.destroy=()=>{};
+  req.end=()=>queueMicrotask(()=>{
+   options.lookup(options.hostname,{all:true},(error,items)=>{assert.ifError(error);assert.deepEqual(items,[{address:"8.8.8.8",family:4}]);});
+   const socket=new EventEmitter();socket.remoteAddress="8.8.8.8";req.emit("socket",socket);socket.emit("secureConnect");
+   const body=options.path==="/health"?JSON.stringify({status:"ok",service:"klavierhaus-public-website",indexing:"disabled",erp_api:"configured"}):options.path==="/robots.txt"?"User-agent: *\nDisallow: /":"";
+   const res=Readable.from([Buffer.from(body)]);res.statusCode=options.path==="/sitemap.xml"?404:200;res.headers={"content-type":options.path==="/health"?"application/json":"text/plain"};callback(res);
+  });return req;
+ };
+ dns.lookup=async function(host,options){if(host==="klavierhaus.com")return [{address:"8.8.8.8",family:4}];return priorLookup.call(this,host,options);};
+ try{
+  db.prepare("UPDATE seo_audit_runs SET started_at='2025-01-01T00:00:00Z'").run();
+  const start=await request("/api/seo/audits/run",{method:"POST",body:{confirm:true}});
+  assert.equal(start.status,200,JSON.stringify(start.data));let run=start.data,n=0;
+  while(run.status==="PENDING"&&n++<20){
+   const next=await request("/api/seo/audits/"+run.id+"/step",{method:"POST",body:{}});assert.equal(next.status,200,JSON.stringify(next.data));run=next.data;
+  }
+  assert.equal(run.status,"PARTIAL");assert.equal(run.progress.done,run.progress.total);assert.ok(n>1);
+  assert.deepEqual(calls,["/health","/robots.txt","/sitemap.xml"]);
+  assert.equal(run.summary.html_published,0);assert.equal(run.summary.critical_cap,true);
+  const robots=await request("/api/seo/audits/history/"+run.id+"/results?code=ROBOTS_BLOCK&outcome=FAIL");
+  assert.ok(robots.data.total>0);assert.ok(robots.data.items.every(r=>r.detail.googlebot_allowed===false));
+  db.prepare("UPDATE seo_audit_runs SET started_at='2025-01-01T00:00:00Z' WHERE id=?").run(run.id);
+  const cancelStart=await request("/api/seo/audits/run",{method:"POST",body:{confirm:true}});
+  assert.equal(cancelStart.status,200);
+  assert.equal((await request("/api/seo/audits/"+cancelStart.data.id+"/cancel",{auth:worker,method:"POST",body:{}})).status,403);
+  const cancelled=await request("/api/seo/audits/"+cancelStart.data.id+"/cancel",{method:"POST",body:{}});
+  assert.equal(cancelled.data.status,"CANCELLED");assert.equal(cancelled.data.summary,null);
+  assert.deepEqual(db.pragma("foreign_key_check"),[]);
+ }finally{https.request=priorRequest;dns.lookup=priorLookup;}
 });

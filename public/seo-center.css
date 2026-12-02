@@ -140,3 +140,23 @@
  #seoCompResults #seoCompTechnical .seo-measure-table{font-size:11px}
  #seoCompTechnical .seo-measure-table td,#seoCompTechnical .seo-measure-table th{padding:7px 5px;overflow-wrap:anywhere}
 }
+
+/* Round 09 audit progress, weighted score and verification workflow. */
+#seoAuditHistory,#seoAuditSummary,#seoAuditFindings,#seoAuditRows{min-width:0;max-width:100%}
+#seoAuditHistory{width:100%}
+.seo-audit-progress{height:9px;overflow:hidden;border-radius:6px;background:var(--surface-2);border:1px solid var(--line)}
+.seo-audit-progress>span{display:block;height:100%;background:var(--accent);border-radius:5px}
+.seo-audit-categories{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:10px;margin:12px 0}
+.seo-audit-category{min-width:0;border:1px solid var(--line);border-radius:9px;padding:12px;display:grid;gap:8px}
+.seo-audit-category>div:first-child{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.seo-audit-category small,.seo-audit-row small{color:var(--muted)}
+.seo-audit-list{display:grid;gap:8px;min-width:0}
+.seo-audit-row{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;border:1px solid var(--line);border-radius:9px;padding:12px;min-width:0}
+.seo-audit-row>div{flex:1;min-width:0;overflow-wrap:anywhere;display:grid;gap:5px}
+.seo-audit-row small{display:block;font-size:12px;overflow-wrap:anywhere}
+.seo-audit-row button{flex-shrink:0}
+.seo-audit-evidence{max-width:100%;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;background:var(--surface-2);padding:10px;border-radius:7px}
+.seo-audit-issue{border:1px solid var(--line);border-radius:9px;padding:14px;min-width:0;overflow-wrap:anywhere;margin-top:12px}
+#seoAuditIssueForm{display:grid;gap:10px;min-width:0}
+#seoAuditFindings [aria-pressed=true]{border-color:var(--accent)}
+@media(max-width:600px){.seo-audit-row{flex-wrap:wrap}.seo-audit-row>div{flex-basis:100%}}
