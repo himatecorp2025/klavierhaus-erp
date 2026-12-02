@@ -510,6 +510,7 @@ function consumeDeepLink(){
   if(!view||!activeViews.has(view))return false;
   state.pendingDeepLinkParams=view==="system_integrations"?Object.fromEntries(params.entries()):null;
   state.view=view;
+  if(view==="seo")state.pendingSeoSection=params.get("seo");
   if(view==="master"){
     const clientId=Number(params.get("client")||0),pianoId=Number(params.get("piano")||0);
     if(clientId){state.selectedClientId=clientId;state.clientMasterFilter="ALL";state.masterSearch="";state.masterMode="CLIENTS";state.masterDetailKind="CLIENT";}
@@ -532,7 +533,7 @@ async function notificationNavigate(row){
   const view=url.searchParams.get("view");
   if(view&&activeViews.has(view)){
     if(view==="seo"&&!seoCanAccess())return;
-    if(state.view==="seo"&&view!=="seo"&&!seoConfirmDiscard())return;
+    if(state.view==="seo"&&(view!=="seo"||url.searchParams.get("seo"))&&!seoConfirmDiscard())return;
     history.replaceState({},"",url.pathname+url.search+url.hash);consumeDeepLink();closeNotificationDrawer({restoreFocus:false});await renderView();return;
   }
   if(url.hash&&activeViews.has(url.hash.slice(1))){closeNotificationDrawer({restoreFocus:false});await navTo(url.hash.slice(1));}

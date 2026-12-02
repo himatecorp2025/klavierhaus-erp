@@ -1986,3 +1986,75 @@ CREATE TABLE IF NOT EXISTS seo_issue_events (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_seo_issue_events ON seo_issue_events(issue_id,created_at DESC);
+
+-- Round 10: independent field/lab observations, persistent scheduler and alerts.
+CREATE TABLE IF NOT EXISTS seo_performance_measurements (
+  id TEXT PRIMARY KEY,
+  source TEXT NOT NULL CHECK(source IN ('CRUX','LIGHTHOUSE')),
+  scope TEXT NOT NULL CHECK(scope IN ('URL','ORIGIN')),
+  target TEXT NOT NULL,
+  device TEXT NOT NULL CHECK(device IN ('MOBILE','DESKTOP')),
+  status TEXT NOT NULL CHECK(status IN ('RUNNING','SUCCESS','NO_DATA','ERROR')),
+  result_json TEXT,
+  error_code TEXT,
+  started_at TEXT NOT NULL,
+  finished_at TEXT,
+  created_by TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_seo_performance_target ON seo_performance_measurements(source,scope,target,device,started_at DESC);
+CREATE TABLE IF NOT EXISTS seo_scheduled_jobs (
+  job_key TEXT PRIMARY KEY,
+  enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+  interval_seconds INTEGER NOT NULL,
+  next_run_at TEXT NOT NULL,
+  lease_token TEXT,
+  lease_until TEXT,
+  consecutive_failures INTEGER NOT NULL DEFAULT 0,
+  last_status TEXT,
+  last_error TEXT,
+  last_started_at TEXT,
+  last_finished_at TEXT,
+  cursor_json TEXT NOT NULL DEFAULT '{}',
+  revision TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_seo_scheduled_due ON seo_scheduled_jobs(enabled,next_run_at);
+CREATE TABLE IF NOT EXISTS seo_job_runs (
+  id TEXT PRIMARY KEY,
+  job_key TEXT NOT NULL REFERENCES seo_scheduled_jobs(job_key),
+  status TEXT NOT NULL CHECK(status IN ('RUNNING','SUCCESS','PARTIAL','CONTINUE','SKIPPED','BLOCKED','ERROR','INTERRUPTED')),
+  result_json TEXT,
+  error_code TEXT,
+  started_at TEXT NOT NULL,
+  finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_seo_job_runs_history ON seo_job_runs(job_key,started_at DESC);
+CREATE TABLE IF NOT EXISTS seo_runtime_state (
+  singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+  heartbeat_at TEXT,
+  instance_id TEXT
+);
+CREATE TABLE IF NOT EXISTS seo_alerts (
+  id TEXT PRIMARY KEY,
+  source TEXT NOT NULL CHECK(source IN ('AUDIT','MONITOR','SCHEDULER','PERFORMANCE')),
+  code TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  severity TEXT NOT NULL CHECK(severity IN ('CRITICAL','HIGH','MEDIUM','LOW','INFO')),
+  state TEXT NOT NULL CHECK(state IN ('ACTIVE','RESOLVED')),
+  evidence_json TEXT NOT NULL,
+  first_seen_at TEXT NOT NULL,
+  last_seen_at TEXT NOT NULL,
+  last_checked_at TEXT NOT NULL,
+  resolved_at TEXT,
+  occurrences INTEGER NOT NULL DEFAULT 1,
+  observation_key TEXT NOT NULL,
+  UNIQUE(source,code,subject)
+);
+CREATE INDEX IF NOT EXISTS idx_seo_alerts_state ON seo_alerts(state,severity,last_seen_at DESC);
+CREATE TABLE IF NOT EXISTS seo_alert_events (
+  id TEXT PRIMARY KEY,
+  alert_id TEXT NOT NULL REFERENCES seo_alerts(id) ON DELETE CASCADE,
+  event TEXT NOT NULL CHECK(event IN ('DETECTED','REOPENED','RESOLVED','ESCALATED')),
+  created_at TEXT NOT NULL,
+  observation_key TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_seo_alert_events_history ON seo_alert_events(alert_id,created_at DESC);

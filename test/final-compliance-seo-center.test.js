@@ -13,7 +13,7 @@ const root=path.resolve(__dirname,"..");
 const temp=fs.mkdtempSync(path.join(os.tmpdir(),"kh-seo-center-"));
 const env={...process.env,DB_PATH:path.join(temp,"test.sqlite"),BACKUP_DIR:path.join(temp,"backups"),UPLOAD_DIR:path.join(temp,"uploads"),
   JWT_SECRET:"local-seo-test-secret-abcdefghijklmnopqrstuvwxyz",NODE_ENV:"test",WEBSITE_BASE_URL:"https://website.example.test",
-  APP_BASE_URL:"https://erp.example.test",STRIPE_SECRET_KEY:"",STRIPE_WEBHOOK_SECRET:"",RESEND_API_KEY:"",EMAIL_FROM:"",
+  APP_BASE_URL:"https://erp.example.test",STRIPE_SECRET_KEY:"",STRIPE_WEBHOOK_SECRET:"",RESEND_API_KEY:"",EMAIL_FROM:"",SEO_SCHEDULER_ENABLED:"false",SEO_CRUX_ENABLED:"false",SEO_CRUX_API_KEY:"",SEO_PSI_ENABLED:"false",SEO_PSI_API_KEY:"",VAPID_PUBLIC_KEY:"",VAPID_PRIVATE_KEY:"",
   GOOGLE_CLIENT_ID:"",GOOGLE_CLIENT_SECRET:"",SYSTEM_INTEGRATION_ENCRYPTION_KEY:"local-fixture-encryption-key-1234567890"};
 for(const [key,value] of Object.entries(env))process.env[key]=String(value);
 let server,db,origin;
@@ -84,7 +84,7 @@ test("scoped settings save preserves other pages, deduplicates, validates, detec
   assert.equal((await request("/api/seo/settings",{method:"PATCH",body:{scope:"page",revision:page.data.revision,page_key:"unknown",en:[],hu:[]}})).status,404);
 });
 test("SEO asset delivery and PWA shell include the same versioned module",async()=>{
-  for(const asset of ["/seo-center.js","/seo-center.css","/seo-pages.js","/seo-measurements.js","/seo-research.js","/seo-competitors.js","/seo-audit.js"]){
+  for(const asset of ["/seo-center.js","/seo-center.css","/seo-pages.js","/seo-measurements.js","/seo-research.js","/seo-competitors.js","/seo-audit.js","/seo-runtime.js"]){
     const res=await fetch(origin+asset);assert.equal(res.status,200);assert.match(res.headers.get("cache-control"),/no-cache/);await res.text();
   }
   const html=await(await fetch(origin+"/")).text(),sw=await(await fetch(origin+"/service-worker.js")).text();
@@ -1261,4 +1261,137 @@ test("actual ERP audit step honors live-equivalent robots fixture without issuin
   assert.equal(cancelled.data.status,"CANCELLED");assert.equal(cancelled.data.summary,null);
   assert.deepEqual(db.pragma("foreign_key_check"),[]);
  }finally{https.request=priorRequest;dns.lookup=priorLookup;}
+});
+
+
+test("runtime endpoints enforce real ERP privileges, configuration gates and exact performance scope",async()=>{
+ const urls=["/api/seo/performance","/api/seo/performance/history?source=CRUX&scope=ORIGIN&device=MOBILE","/api/seo/alerts","/api/seo/scheduler","/api/seo/scheduler/history"];
+ for(const url of urls){
+  for(const [auth,status] of [[null,401],[worker,403],[manager,403]])assert.equal((await request(url,{auth})).status,status,url);
+  const ok=await request(url);assert.equal(ok.status,200,JSON.stringify(ok.data));assert.equal(ok.headers.get("cache-control"),"no-store");
+ }
+ const status=(await request("/api/seo/scheduler")).data;
+ assert.equal(status.runtime_enabled,false);assert.equal(status.status,"DISABLED");assert.equal(status.jobs.length,13);
+ assert.equal(status.jobs.find(j=>j.job_key==="COMPETITORS").enabled,false);assert.equal(status.jobs.find(j=>j.job_key==="KEYWORD_VOLUME").enabled,false);
+ const job=status.jobs.find(j=>j.job_key==="COMPETITORS"),endpoint="/api/seo/scheduler/jobs/COMPETITORS";
+ assert.equal((await request(endpoint,{method:"PUT",body:{revision:job.revision,enabled:true}})).status,403);
+ assert.equal((await request(endpoint,{auth:superadmin,method:"PUT",body:{revision:"stale",enabled:true}})).status,409);
+ const enabled=await request(endpoint,{auth:superadmin,method:"PUT",body:{revision:job.revision,enabled:true}});
+ assert.equal(enabled.status,200);assert.equal(enabled.data.enabled,true);
+ assert.equal((await request(endpoint+"/queue",{auth:superadmin,method:"POST",body:{confirm:true}})).data.error,"SEO_SCHEDULER_RUNTIME_DISABLED");
+ const disabled=await request(endpoint,{auth:superadmin,method:"PUT",body:{revision:enabled.data.revision,enabled:false}});assert.equal(disabled.data.enabled,false);
+ const body={source:"CRUX",scope:"URL",target:"https://klavierhaus.com/",device:"MOBILE",confirm:true};
+ assert.equal((await request("/api/seo/performance/measure",{method:"POST",auth:worker,body})).status,403);
+ assert.equal((await request("/api/seo/performance/measure",{method:"POST",body:{...body,target:"https://evil.example.com/"}})).data.error,"SEO_PERFORMANCE_TARGET_NOT_PUBLISHED");
+ assert.equal((await request("/api/seo/performance/measure",{method:"POST",body:{...body,confirm:false}})).data.error,"SEO_PERFORMANCE_CONFIRMATION_REQUIRED");
+ assert.equal((await request("/api/seo/performance/measure",{method:"POST",body})).data.error,"SEO_PERFORMANCE_DISABLED");
+ const cfg=(await request("/api/seo/performance")).data.configuration;assert.equal(cfg.crux.configured,false);
+});
+
+test("actual ERP performance endpoints use isolated CrUX provider responses, persist measurements and generate admin alerts",async()=>{
+ const prior=global.fetch,keys=["SEO_CRUX_ENABLED","SEO_CRUX_API_KEY"],saved=Object.fromEntries(keys.map(k=>[k,process.env[k]]));
+ const scope="https://klavierhaus.com/",now=new Date(Date.now()-2*86400000),start=new Date(now.getTime()-27*86400000);
+ const date=d=>({year:d.getUTCFullYear(),month:d.getUTCMonth()+1,day:d.getUTCDate()});
+ let mode="bad",calls=0;
+ process.env.SEO_CRUX_ENABLED="true";process.env.SEO_CRUX_API_KEY="isolated-crux-fixture-secret";
+ global.fetch=async(url,options)=>{
+  if(new URL(String(url)).hostname!=="chromeuxreport.googleapis.com")return prior(url,options);
+  calls++;const u=new URL(String(url)),body=JSON.parse(options.body);assert.equal(u.searchParams.get("key"),"isolated-crux-fixture-secret");assert.equal(options.redirect,"error");
+  assert.ok(body.url===scope||body.origin==="https://klavierhaus.com");
+  const p75=v=>({percentiles:{p75:v}});
+  const r={record:{key:{...(body.url?{url:body.url}:{origin:body.origin}),formFactor:body.formFactor},collectionPeriod:{firstDate:date(start),lastDate:date(now)},metrics:{largest_contentful_paint:p75(mode==="bad"?4300:1900),interaction_to_next_paint:p75(150),cumulative_layout_shift:p75("0.07")}}};
+  return new Response(JSON.stringify(r),{status:200,headers:{"content-type":"application/json"}});
+ };
+ try{
+  const args={source:"CRUX",scope:"URL",target:scope,device:"MOBILE",confirm:true},path="/api/seo/performance/measure";
+  const bad=await request(path,{method:"POST",body:args});
+  assert.equal(bad.status,200,JSON.stringify(bad.data));assert.equal(bad.data.status,"SUCCESS");assert.equal(bad.data.result.verdict,"FAIL");assert.equal(bad.data.result.metrics.lcp_ms,4300);assert.equal(calls,1);
+  const cached=await request(path,{method:"POST",body:args});assert.equal(cached.data.cached,true);assert.equal(calls,1);
+  const alert=db.prepare("SELECT * FROM seo_alerts WHERE source='PERFORMANCE' AND code='CWV_MOBILE' AND subject=?").get(scope);
+  assert.ok(alert);assert.equal(alert.state,"ACTIVE");assert.equal(alert.occurrences,1);
+  const n=db.prepare("SELECT id FROM notification_events WHERE category='SEO_ALERT' AND entity_id='PERFORMANCE:CWV_MOBILE' AND resolved_at IS NULL").get();assert.ok(n);
+  const recipients=db.prepare("SELECT user_id FROM notification_recipients WHERE notification_id=?").all(n.id).map(r=>r.user_id);
+  assert.ok(recipients.includes("SEO-ADMIN"));assert.ok(recipients.includes("SEO-SUPER"));assert.ok(!recipients.includes("SEO-WORKER"));assert.ok(!recipients.includes("SEO-MANAGER"));
+  const history=await request("/api/seo/performance/history?"+new URLSearchParams({source:"CRUX",scope:"URL",target:scope,device:"MOBILE"}));
+  assert.equal(history.data.items.length,1);assert.equal(history.data.items[0].result.verdict,"FAIL");assert.ok(!JSON.stringify(history.data).includes("isolated-crux-fixture-secret"));
+  const detail=await request("/api/seo/alerts/"+alert.id);assert.equal(detail.status,200);assert.equal(detail.data.events[0].event,"DETECTED");
+  assert.equal((await request("/api/seo/alerts/"+alert.id,{auth:worker})).status,403);
+  db.prepare("UPDATE seo_performance_measurements SET started_at='2025-01-01T00:00:00.000Z' WHERE id=?").run(bad.data.id);
+  mode="good";const fixed=await request(path,{method:"POST",body:args});assert.equal(fixed.data.result.verdict,"PASS");assert.equal((await request("/api/seo/alerts/"+alert.id)).data.state,"RESOLVED");assert.ok(db.prepare("SELECT resolved_at FROM notification_events WHERE id=?").get(n.id).resolved_at);
+  const desktop=await request(path,{method:"POST",body:{...args,device:"DESKTOP"}});assert.equal(desktop.data.result.verdict,"PASS");
+  const aggregate=await request(path,{method:"POST",body:{source:"CRUX",scope:"ORIGIN",device:"MOBILE",confirm:true}});assert.equal(aggregate.data.result.scope,"ORIGIN");
+  assert.equal(calls,4);
+  // A separate active alert for browser and deep-link verification.
+  mode="bad";db.prepare("UPDATE seo_performance_measurements SET started_at='2025-01-02T00:00:00.000Z' WHERE id=?").run(desktop.data.id);
+  const recur=await request(path,{method:"POST",body:{...args,device:"DESKTOP"}});assert.equal(recur.data.result.verdict,"FAIL");
+ }finally{global.fetch=prior;for(const k of keys){if(saved[k]===undefined)delete process.env[k];else process.env[k]=saved[k];}}
+});
+
+test("actual Chrome performance history, alert deep link, superadmin scheduler controls and responsive layout",{timeout:60000},async()=>{
+ await browserRun(async({send,evaluate,wait,errors})=>{
+  await send("Page.addScriptToEvaluateOnNewDocument",{source:"if(location.origin==="+JSON.stringify(origin)+"){sessionStorage.setItem('kh_token',"+JSON.stringify(superadmin)+");localStorage.setItem('kh_language','en');window.confirm=()=>true;}"});
+  await send("Emulation.setDeviceMetricsOverride",{width:1440,height:900,deviceScaleFactor:1,mobile:false});
+  await send("Page.navigate",{url:origin+"/?view=seo&seo=alerts"});
+  await wait("!!document.querySelector('#seoAlertFilter')","SEO alerts direct link");
+  await wait("!!document.querySelector('[data-seo-alert]')","active alerts");
+  assert.equal(await evaluate("document.querySelector('[data-job-queue=HEALTH]').disabled"),true);
+  assert.ok(await evaluate("document.querySelector('#seoContent').innerText.includes('Server-side scheduler')"));
+  const alert=db.prepare("SELECT id FROM seo_alerts WHERE source='PERFORMANCE' AND state='ACTIVE' LIMIT 1").get();assert.ok(alert);
+  await evaluate("(()=>{const f=document.querySelector('#seoAlertFilter');f.elements.state.value='ACTIVE';f.elements.severity.value='HIGH';f.requestSubmit();return true})()");
+  // Open the first available high alert, not an arbitrary unrendered page.
+  await wait("!!document.querySelector('[data-seo-alert]')","high alert");
+  await evaluate("document.querySelector('[data-seo-alert]').click()");await wait("!!document.querySelector('#seoAlertDetail .seo-audit-issue')","alert detail");
+  const evidence=process.env.SEO_BROWSER_EVIDENCE;
+  for(const [width,height] of [[1440,900],[1024,768],[768,1024],[390,844],[320,720]]){
+   await send("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});await sleep(100);
+   assert.ok(await evaluate("(()=>{const e=document.querySelector('.seo-layout');return e&&e.scrollWidth<=e.clientWidth+2})()"),"alerts layout overflow "+width);
+   if(evidence&&(width===1440||width===390)){await evaluate("document.querySelector('#seoContent').scrollIntoView()");const snap=await send("Page.captureScreenshot",{format:"png"});fs.writeFileSync(path.join(evidence,"seo-alerts-"+width+".png"),Buffer.from(snap.data,"base64"));}
+  }
+  await evaluate("document.querySelector('[data-seo-tab=performance]').click()");await wait("!!document.querySelector('#seoPerfForm')","performance screen");
+  await wait("document.querySelector('#seoPerfLatest')?.innerText.includes('Chrome UX Report')","origin observation");
+  assert.equal(await evaluate("document.querySelector('#seoPerfRun').disabled"),true);
+  await evaluate("(()=>{const f=document.querySelector('#seoPerfForm');f.elements.scope.value='URL';f.elements.target.value='https://klavierhaus.com/';f.elements.device.value='DESKTOP';f.elements.device.dispatchEvent(new Event('change',{bubbles:true}));return true})()");
+  await wait("document.querySelector('#seoPerfLatest')?.innerText.includes('4,300')||document.querySelector('#seoPerfLatest')?.innerText.includes('4300')","desktop fixture");
+  for(const [width,height] of [[1440,900],[1024,768],[768,1024],[390,844],[320,720]]){
+   await send("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});await sleep(100);
+   assert.ok(await evaluate("(()=>{const e=document.querySelector('.seo-layout');return e&&e.scrollWidth<=e.clientWidth+2})()"),"performance layout overflow "+width);
+   if(evidence&&(width===1440||width===390)){await evaluate("document.querySelector('#seoPerfLatest').scrollIntoView()");const snap=await send("Page.captureScreenshot",{format:"png"});fs.writeFileSync(path.join(evidence,"seo-performance-"+width+".png"),Buffer.from(snap.data,"base64"));}
+  }
+  assert.deepEqual(errors,[]);
+ });
+});
+
+test("round 10 migration backs up preceding audit data and adds runtime tables",()=>{
+ const dir=path.join(temp,"runtime-migration");fs.mkdirSync(dir,{recursive:true});
+ const oldDb=path.join(dir,"old.sqlite"),backupDir=path.join(dir,"backups"),migrationEnv={...env,DB_PATH:oldDb,BACKUP_DIR:backupDir,UPLOAD_DIR:path.join(dir,"uploads")};
+ const runInit=()=>spawnSync(process.execPath,[path.join(root,"server","init-db.js")],{cwd:root,env:migrationEnv,encoding:"utf8"});
+ const init=runInit();assert.equal(init.status,0,init.stdout+"\n"+init.stderr);
+ const old=new Database(oldDb);
+ try{old.exec("DROP TABLE seo_alert_events; DROP TABLE seo_alerts; DROP TABLE seo_runtime_state; DROP TABLE seo_job_runs; DROP TABLE seo_scheduled_jobs; DROP TABLE seo_performance_measurements;");old.prepare("INSERT INTO seo_keywords(id,phrase,phrase_key,language,source,revision) VALUES('preserved-runtime-key','Preserved phrase','preserved phrase','en','MANUAL','old')").run();}finally{old.close();}
+ const migrated=runInit();assert.equal(migrated.status,0,migrated.stdout+"\n"+migrated.stderr);
+ const names=fs.readdirSync(backupDir).filter(x=>x.startsWith("seo-runtime-pre-migration-"));assert.equal(names.length,1);
+ const backup=new Database(path.join(backupDir,names[0]),{readonly:true});
+ try{assert.equal(backup.pragma("integrity_check",{simple:true}),"ok");assert.equal(backup.prepare("SELECT phrase FROM seo_keywords WHERE id='preserved-runtime-key'").get().phrase,"Preserved phrase");}finally{backup.close();}
+ const current=new Database(oldDb);
+ try{assert.equal(current.prepare("SELECT COUNT(*) n FROM seo_scheduled_jobs").get().n,0);assert.equal(current.prepare("SELECT revision FROM seo_keywords WHERE id='preserved-runtime-key'").get().revision,"old");assert.deepEqual(current.pragma("foreign_key_check"),[]);}finally{current.close();}
+});
+
+
+test("ERP startServer launches and stops the durable scheduler without a browser",{timeout:15000},async()=>{
+ const original=process.env.SEO_SCHEDULER_ENABLED,previous=db.prepare("SELECT job_key,enabled,next_run_at FROM seo_scheduled_jobs").all();
+ let running;
+ try{
+  db.prepare("UPDATE seo_scheduled_jobs SET enabled=0").run();
+  db.prepare("UPDATE seo_scheduled_jobs SET enabled=1,next_run_at=? WHERE job_key='ALERT_RECONCILE'").run(new Date().toISOString());
+  process.env.SEO_SCHEDULER_ENABLED="true";
+  running=require("../server/index.js").startServer(0);
+  await waitFor(async()=>{const r=(await request("/api/seo/scheduler")).data;return r.process_running&&r.heartbeat_fresh&&r.jobs.find(j=>j.job_key==="ALERT_RECONCILE").last_status==="SUCCESS";},"ERP server scheduler execution");
+  assert.ok(db.prepare("SELECT 1 FROM seo_job_runs WHERE job_key='ALERT_RECONCILE' AND status='SUCCESS'").get());
+  await new Promise(resolve=>running.close(resolve));running=null;
+  assert.equal((await request("/api/seo/scheduler")).data.process_running,false);
+ }finally{
+  if(running)await new Promise(resolve=>running.close(resolve));
+  if(original===undefined)delete process.env.SEO_SCHEDULER_ENABLED;else process.env.SEO_SCHEDULER_ENABLED=original;
+  const restore=db.prepare("UPDATE seo_scheduled_jobs SET enabled=?,next_run_at=? WHERE job_key=?");for(const r of previous)restore.run(r.enabled,r.next_run_at,r.job_key);
+ }
 });

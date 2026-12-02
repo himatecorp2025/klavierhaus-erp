@@ -35,9 +35,10 @@ function inventory(db,origin){
  rows.sort((a,b)=>a.kind===b.kind?a.url.localeCompare(b.url):a.kind==="PUBLISHED"?-1:1);
  return {rows,conflicts,hash:sha({rows,conflicts})};
 }
-function createAuditService({db,store,websiteBaseUrl,env=process.env,origin="https://klavierhaus.com",network=createAuditNetwork(),measurementService=null}){
+function createAuditService({db,store,websiteBaseUrl,env=process.env,origin="https://klavierhaus.com",network=createAuditNetwork(),measurementService=null,performance=null}){
  // Only the company's actual public origin is used in production; never a URL supplied by an API caller.
  origin=siteOrigin(origin);
+ let observer=()=>{};
  const configured=()=>{try{return siteOrigin(websiteBaseUrl||env.WEBSITE_BASE_URL||"https://klavierhaus-home.onrender.com");}catch(_){return null;}};
  const getRow=runId=>{const r=db.prepare("SELECT * FROM seo_audit_runs WHERE id=?").get(runId);if(!r)fail("SEO_AUDIT_NOT_FOUND",404);return r;};
  function progress(runId){
@@ -133,7 +134,7 @@ function createAuditService({db,store,websiteBaseUrl,env=process.env,origin="htt
   const pages=db.prepare("SELECT url,kind,expected_json,result_json FROM seo_audit_pages WHERE run_id=? ORDER BY url").all(runId).map(p=>({url:p.url,kind:p.kind,expected:parse(p.expected_json),observation:parse(p.result_json)}));
   const integrations=measurementService?measurementService.status():[],indexing=measurementService?measurementService.indexing():null;
   const previous=db.prepare("SELECT finished_at FROM seo_audit_runs WHERE id<>? AND status IN ('COMPLETE','PARTIAL') ORDER BY finished_at DESC LIMIT 1").get(runId);
-  const {checks,summary}=evaluateAudit({request,site,pages,registryChanged,integrations,indexing,previous});
+  const {checks,summary}=evaluateAudit({request,site,pages,registryChanged,integrations,indexing,previous,fieldForUrl:performance?url=>performance.fieldForAudit(url):null});
   // A removed sitemap URL is a verified resolution only when the full sitemap was read.
   if(site.sitemap?.complete&&!registryChanged){
    const listed=new Set(site.sitemap.urls||[]);
@@ -182,7 +183,7 @@ function createAuditService({db,store,websiteBaseUrl,env=process.env,origin="htt
     if([429,503].includes(observation.status)||/UNAVAILABLE_(429|503)$/.test(observation.robots?.status||"")||["SEO_CRAWL_PRIVATE_ADDRESS","SEO_CRAWL_DNS_MISMATCH"].includes(observation.error)){restrict(targetOrigin);try{restrict(new URL(observation.url).origin);}catch(_){}}
     account();savePage(runId,token,p,observation,site,externalOrigins);
    }
-   if(progress(runId).done===progress(runId).total)return finalize(runId,token,request,site);
+   if(progress(runId).done===progress(runId).total){const saved=finalize(runId,token,request,site);try{observer(saved);}catch(_){console.warn("[SEO-ALERTS] AUDIT_RECONCILIATION_REQUIRED");}return saved;}
   }catch(e){
    if(e.seoCode!=="SEO_AUDIT_BATCH_BUDGET"){
     if(e.seoCode==="SEO_AUDIT_LEASE_LOST")throw e;
@@ -237,10 +238,10 @@ function createAuditService({db,store,websiteBaseUrl,env=process.env,origin="htt
   recordEvent.run(id(),issueId,null,"MANUAL_UPDATE",old.state,state,note,actor,iso());
   return issue(issueId);
  });
- return {start:(input,actor)=>start.immediate(input,actor),step,cancel:runId=>cancel.immediate(runId),history,overview,read,results,pages,issues,issue,updateIssue};
+ return {start:(input,actor)=>start.immediate(input,actor),step,cancel:runId=>cancel.immediate(runId),history,overview,read,results,pages,issues,issue,updateIssue,setObserver:fn=>{observer=fn;}};
 }
-function registerSeoAuditRoutes({app,db,store,auth,admin,noStore,audit,env,websiteBaseUrl,measurementService}){
- const service=createAuditService({db,store,env,websiteBaseUrl,measurementService}),actor=req=>req.user.name||req.user.id;
+function registerSeoAuditRoutes({app,db,store,auth,admin,noStore,audit,env,websiteBaseUrl,measurementService,performance}){
+ const service=createAuditService({db,store,env,websiteBaseUrl,measurementService,performance}),actor=req=>req.user.name||req.user.id;
  const wrap=fn=>async(req,res)=>{try{return res.json(await fn(req));}catch(e){if(!e.status)throw e;return res.status(e.status).json({error:e.seoCode||e.message});}};
  app.get("/api/seo/audits",auth,admin,noStore,wrap(()=>service.overview()));
  app.get("/api/seo/audits/history",auth,admin,noStore,wrap(()=>service.history()));

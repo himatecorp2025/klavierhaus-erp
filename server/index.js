@@ -320,7 +320,7 @@ app.use("/uploads",express.static(UPLOAD_DIR,{
 }));
 app.use(express.static(PUBLIC_DIR,{
   etag:true,lastModified:true,maxAge:"5m",
-  setHeaders(res,filePath){if(/(?:index\.html|service-worker\.js|app\.js|styles\.css|v6\.js|seo-center\.(?:js|css)|seo-keywords\.js|seo-pages\.js|seo-measurements\.js|seo-research\.js|seo-competitors\.js|seo-audit\.js)$/i.test(filePath))res.setHeader("Cache-Control","no-cache");}
+  setHeaders(res,filePath){if(/(?:index\.html|service-worker\.js|app\.js|styles\.css|v6\.js|seo-center\.(?:js|css)|seo-keywords\.js|seo-pages\.js|seo-measurements\.js|seo-research\.js|seo-competitors\.js|seo-audit\.js|seo-runtime\.js)$/i.test(filePath))res.setHeader("Cache-Control","no-cache");}
 }));
 
 const LOGIN_WINDOW_MS=15*60*1000;
@@ -621,11 +621,11 @@ registerWebsiteContentRoutes({
 registerWebsitePresentationRoutes({app,db,auth,permit,audit});
 registerPianoBrandRoutes({app,db,auth,permit,audit,erpBaseUrl:process.env.APP_BASE_URL||"https://klavierhaus-erp.onrender.com"});
 registerWebsiteCatalogRoutes({app,db,auth,permit,audit,erpBaseUrl:process.env.APP_BASE_URL||"https://klavierhaus-erp.onrender.com"});
-registerWebsitePlatformRoutes({
+const websitePlatform=registerWebsitePlatformRoutes({
   app,db,auth,permit,requireSuperadmin,audit,websiteImageUpload,websiteImageDir:WEBSITE_IMAGE_DIR,
   erpBaseUrl:process.env.APP_BASE_URL||"https://klavierhaus-erp.onrender.com",
   websiteBaseUrl:process.env.WEBSITE_BASE_URL||"https://klavierhaus-home.onrender.com",
-  transactionalEmail,env:process.env,notifications:notificationCenter
+  transactionalEmail,env:process.env,notifications:notificationCenter,isSuspended:()=>serviceSuspension.isSuspended()
 });
 registerWebsiteConversationRoutes({
   app,db,auth,permit,customerConversationUpload,uploadDir:UPLOAD_DIR,notifications:notificationCenter,transactionalEmail,
@@ -640,7 +640,8 @@ app.use((err,req,res,next)=>{
 });
 
 function startServer(port=PORT){
-  return app.listen(port,()=>console.log(`Klavierhaus ERP six-module compliance build listening on :${port}`));
+  const server=app.listen(port,()=>{console.log(`Klavierhaus ERP six-module compliance build listening on :${port}`);websitePlatform.seoRuntime.scheduler.start();});
+  server.once("close",()=>websitePlatform.seoRuntime.scheduler.stop());return server;
 }
 if(require.main===module)startServer();
 

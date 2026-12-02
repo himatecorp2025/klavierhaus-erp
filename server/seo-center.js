@@ -11,6 +11,8 @@ const {registerSeoMeasurementRoutes}=require("./seo-measurements");
 const {registerKeywordResearchRoutes}=require("./seo-keyword-research");
 const {registerCompetitorRoutes}=require("./seo-competitors");
 const {registerSeoAuditRoutes}=require("./seo-audit-engine");
+const {registerPerformanceRoutes}=require("./seo-performance");
+const {registerSeoRuntimeRoutes}=require("./seo-scheduler");
 
 const KEY = "website_seo_settings";
 const ROUTES_KEY = "website_page_route_settings";
@@ -21,16 +23,21 @@ function parse(value, fallback = {}) {
   try { return JSON.parse(value || ""); } catch (_) { return fallback; }
 }
 
-function registerSeoCenter({ app, db, auth, permit, requireSuperadmin, audit, env, normalizeSeoSettings, websiteBaseUrl }) {
+function registerSeoCenter({ app, db, auth, permit, requireSuperadmin, audit, env, normalizeSeoSettings, websiteBaseUrl, notifications, isSuspended }) {
   const admin = permit("ADMIN");
   const noStore = (_req, res, next) => { res.setHeader("Cache-Control", "no-store"); next(); };
   const keywordStore=createKeywordStore(db,normalizeSeoSettings);
   keywordStore.sync();
   registerKeywordRoutes({app,auth,admin,noStore,audit,store:keywordStore});
-  registerKeywordResearchRoutes({app,db,store:keywordStore,auth,admin,requireSuperadmin,noStore,audit,env});
-  registerCompetitorRoutes({app,db,store:keywordStore,auth,admin,noStore,audit,env,websiteBaseUrl});
+  const researchService=registerKeywordResearchRoutes({app,db,store:keywordStore,auth,admin,requireSuperadmin,noStore,audit,env});
+  const competitorService=registerCompetitorRoutes({app,db,store:keywordStore,auth,admin,noStore,audit,env,websiteBaseUrl});
   const measurementService=registerSeoMeasurementRoutes({app,db,auth,admin,requireSuperadmin,noStore,audit,env,websiteBaseUrl});
-  const auditService=registerSeoAuditRoutes({app,db,store:keywordStore,auth,admin,noStore,audit,env,websiteBaseUrl,measurementService});
+  const performance=registerPerformanceRoutes({app,db,auth,admin,noStore,audit,env});
+  const auditService=registerSeoAuditRoutes({app,db,store:keywordStore,auth,admin,noStore,audit,env,websiteBaseUrl,measurementService,performance});
+  const runtime=registerSeoRuntimeRoutes({app,db,auth,admin,requireSuperadmin,noStore,audit,env,notifications,websiteBaseUrl,isSuspended,performance,auditService,measurementService,competitorService,researchService,store:keywordStore});
+  Object.defineProperty(keywordStore,"runtime",{value:runtime});
+  performance.setObserver(runtime.alerts.performance);
+  auditService.setObserver(()=>runtime.alerts.reconcileAudit());
   const read = () => {
     const row = db.prepare("SELECT setting_value,updated_at,updated_by FROM app_settings WHERE setting_key=?").get(KEY);
     const settings = normalizeSeoSettings(parse(row?.setting_value), !row);
@@ -73,6 +80,8 @@ function registerSeoCenter({ app, db, auth, permit, requireSuperadmin, audit, en
       measurements: { seo_health_score: currentAudit?auditSummary?.score??null:null, indexed_urls: null, clicks: search?.clicks??null, impressions: search?.impressions??null, ctr: search?.ctr??null, average_position: search?.average_position??null, status: search?"MEASURED":"NOT_MEASURED" },
       provider_observations:observed,
       audit_observation:auditObservation,
+      scheduler:runtime.scheduler.overview(),
+      alerts:{active:runtime.alerts.list({state:"ACTIVE",limit:1}).total},
       generated_at: new Date().toISOString()
     });
   });

@@ -38,7 +38,7 @@ function scoreChecks(checks){
  const score=evaluated?Math.min(critical?49:100,Math.round(weighted*100)/100):null;
  return {score,score_status:score===null?"NOT_MEASURED":complete?"COMPLETE":"PROVISIONAL_LOWER_BOUND",coverage:Math.round(coverage*100)/100,critical_cap:critical,applicable,evaluated,groups};
 }
-function evaluateAudit({request,site,pages,registryChanged=false,integrations=[],indexing=null,previous=null,now=Date.now()}){
+function evaluateAudit({request,site,pages,registryChanged=false,integrations=[],indexing=null,previous=null,now=Date.now(),fieldForUrl=null}){
  const checks=[],byUrl=new Map(pages.map(p=>[p.url,p])),published=pages.filter(p=>p.kind==="PUBLISHED"),canonical=published.filter(p=>p.expected.indexable),root=request.origin+"/";
  const add=(code,subject,outcome,detail={})=>{
   const rule=RULES[code];if(!rule)throw Error("Unknown audit rule "+code);
@@ -119,7 +119,8 @@ function evaluateAudit({request,site,pages,registryChanged=false,integrations=[]
   add("CANNIBALIZATION_SUSPECTED",u,indexable?bool(!competing.length):"NA",{other_targets:competing,scope:"shared assigned keyword targets, not observed SERP cannibalization"});
   add("SLOW_RESPONSE",u,html&&Number.isFinite(o.ttfb_ms)?bool(o.ttfb_ms<=1800):"UNKNOWN",{ttfb_ms:o.ttfb_ms??null,threshold_ms:1800,method:"single DNS/TLS/HTTP request TTFB, heuristic"});
   add("MOBILE_VIEWPORT",u,known(html,o.viewport===true));
-  add("CWV_FIELD",u,indexable?"UNKNOWN":"NA",{reason:"FIELD_PERFORMANCE_PENDING_ROUND_10"});
+  const field=indexable&&fieldForUrl?fieldForUrl(u):null;
+  add("CWV_FIELD",u,indexable?field?.outcome||"UNKNOWN":"NA",field?{source:"CHROME_UX_REPORT_URL_P75",...field}:{reason:"NO_FRESH_URL_DEVICE_FIELD_MEASUREMENT"});
   add("SCHEMA_MISSING",u,known(html,Boolean(o.schema_types?.length)),{types:o.schema_types||[]});
   add("SCHEMA_INVALID",u,html?bool(!o.schema_parse_errors):"UNKNOWN",{json_ld_parse_errors:o.schema_parse_errors??null,scope:"JSON syntax, not rich-result certification"});
   const links=o.all_internal_links||o.internal_links||[],broken=links.filter(link=>failedStatus(byUrl.get(link))),unverified=links.filter(link=>!Number.isInteger(byUrl.get(link)?.observation?.status)||[401,403,429].includes(byUrl.get(link)?.observation?.status));

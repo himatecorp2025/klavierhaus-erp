@@ -11,8 +11,8 @@ const seoCenterTabs = [
   ["search","Search Performance","Keresési teljesítmény"],
   ["indexing","Indexing","Indexelés"],
   ["audit","Technical Audit","Technikai audit"],
-  ["performance","Performance","Teljesítmény",10],
-  ["alerts","Alerts","Hibajelzések",10],
+  ["performance","Performance","Teljesítmény"],
+  ["alerts","Alerts","Hibajelzések"],
   ["reports","Reports","Riportok",11],
   ["integrations","Integrations","Integrációk"]
 ];
@@ -35,6 +35,7 @@ function seoResetSession() {
   seoResearchReset();
   seoCompetitorReset();
   seoAuditReset();
+  seoRuntimeReset();
   Object.assign(seoCenterState,{section:"overview",page:"home",owner:null,token:null,draft:null,saving:false});
 }
 function seoKeywordDraftDirty() {
@@ -170,6 +171,7 @@ async function renderSeoCenter() {
   const workspace=$("#workspace");
   if(!seoCanAccess()){workspace.innerHTML='<section class="panel empty-state"><strong>'+seoText("Access denied","Hozzáférés megtagadva")+'</strong><p>'+seoText("SEO Center requires administrator privileges.","A SEO Center adminisztrátori jogosultságot igényel.")+'</p><button class="secondary-button" data-nav="profile">'+seoText("Profile","Profil")+'</button></section>';return;}
   if(seoCenterState.owner!==state.user.id||seoCenterState.token!==state.token){seoResetSession();seoCenterState.owner=state.user.id;seoCenterState.token=state.token;}
+  if(state.pendingSeoSection){if(seoCenterTabs.some(t=>t[0]===state.pendingSeoSection))seoCenterState.section=state.pendingSeoSection;state.pendingSeoSection=null;}
   const generation=++seoCenterState.render,session=state.token;
   const tab=seoCenterTabs.find(item=>item[0]===seoCenterState.section)||seoCenterTabs[0];
   workspace.innerHTML=pageHead("SEO Management Center",tr("Search visibility and website quality","Keresési láthatóság és weboldalminőség"))+
@@ -183,6 +185,8 @@ async function renderSeoCenter() {
   }));
   try{
     if(tab[3]){host.innerHTML=seoPendingMarkup(tab);return;}
+    if(tab[0]==="performance"){await seoRenderPerformance(host,valid);return;}
+    if(tab[0]==="alerts"){await seoRenderAlerts(host,valid);return;}
     if(tab[0]==="audit"){await seoRenderAudit(host,valid);return;}
     if(tab[0]==="competitors"){await seoRenderCompetitors(host,valid);return;}
     if(tab[0]==="research"){await seoRenderResearch(host,valid);return;}

@@ -129,10 +129,10 @@ function createCipher(secret) {
 function registerWebsitePlatformRoutes(options) {
   const {
     app, db, auth, permit, requireSuperadmin, audit, websiteImageUpload, websiteImageDir,
-    erpBaseUrl = "", websiteBaseUrl = "", transactionalEmail, env = process.env
+    erpBaseUrl = "", websiteBaseUrl = "", transactionalEmail, env = process.env, notifications, isSuspended
   } = options;
   const admin = permit("ADMIN");
-  const keywordStore = registerSeoCenter({ app, db, auth, permit, requireSuperadmin, audit, env, normalizeSeoSettings, websiteBaseUrl });
+  const keywordStore = registerSeoCenter({ app, db, auth, permit, requireSuperadmin, audit, env, normalizeSeoSettings, websiteBaseUrl, notifications, isSuspended });
   const baseUrl = String(erpBaseUrl || "").replace(/\/$/, "");
   const publicWebsiteUrl = String(websiteBaseUrl || "").replace(/\/$/, "");
   const sampleAsset = (fileName) => `${publicWebsiteUrl}/assets/media/${fileName}`;
@@ -604,6 +604,7 @@ function registerWebsitePlatformRoutes(options) {
     })();
     res.json({ ok: true, removed });
   });
+  return {seoRuntime:keywordStore.runtime};
 }
 
 module.exports = { registerWebsitePlatformRoutes, localizedArtist, createCipher };
