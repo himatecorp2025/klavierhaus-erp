@@ -1,4 +1,4 @@
-const CACHE_NAME="klavierhaus-admin-v41-seo-reporting";
+const CACHE_NAME="klavierhaus-admin-v42-theme-acceptance";
 const APP_SHELL=["/","/index.html","/styles.css","/app.js","/operations-ui.js","/round2.js","/round3.js","/messenger.js","/messenger-responsive-v3.js","/v6.js","/seo-center.js","/seo-center.css","/seo-keywords.js","/seo-pages.js","/seo-measurements.js","/seo-research.js","/seo-competitors.js","/seo-audit.js","/seo-runtime.js","/seo-reporting.js","/icons/icon-192.png","/icons/icon-512.png"];
 self.addEventListener("install",event=>event.waitUntil(caches.open(CACHE_NAME).then(cache=>cache.addAll(APP_SHELL)).then(()=>self.skipWaiting())));
 self.addEventListener("activate",event=>event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(key=>key!==CACHE_NAME).map(key=>caches.delete(key)))).then(()=>self.clients.claim())));
