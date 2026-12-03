@@ -1562,7 +1562,11 @@ test("admin theme acceptance: all views, SEO tabs, shared overlays and persisted
   await evaluate("v6CloseProfileMenu()");
   await evaluate("document.querySelector('.notification-bell').click()");
   await wait("!!document.querySelector('.notification-layer.open')","notification drawer");
-  for(const theme of ["light","dark"]){await evaluate("v6ApplyTheme("+JSON.stringify(theme)+",{save:false})");await check(theme,"notification drawer",[".notification-drawer",".notification-drawer-header"]);}
+  for(const theme of ["light","dark"]){
+   const atomic=await evaluate("(()=>{v6ApplyTheme("+JSON.stringify(theme)+",{save:false});const drawer=document.querySelector('.notification-drawer'),header=document.querySelector('.notification-drawer-header');return getComputedStyle(drawer).color===getComputedStyle(header).color&&getComputedStyle(document.body).color===getComputedStyle(header).color})()");
+   assert.equal(atomic,true,"notification foreground changes atomically with "+theme+" surface");
+   await check(theme,"notification drawer",[".notification-drawer",".notification-drawer-header"]);
+  }
   await evaluate("document.querySelector('.notification-backdrop').click()");
   await evaluate("openDialog({title:'Theme fixture',body:'<label class=\"field\"><span>Input</span><input value=\"Theme input\"></label>'})");
   for(const theme of ["light","dark"]){await evaluate("v6ApplyTheme("+JSON.stringify(theme)+",{save:false})");await check(theme,"main dialog",[".dialog-card",".dialog-header","#dialogBody input"]);}

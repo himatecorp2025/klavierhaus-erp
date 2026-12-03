@@ -681,7 +681,8 @@ body{background:
 html,body{background:var(--bg);color:var(--ink)}
 body{
   background:var(--bg)!important;
-  transition:background .18s ease,color .18s ease;
+  /* Switch foreground and surface tokens atomically; keep component motion. */
+  transition:none;
 }
 a{color:var(--accent)}
 .panel,.stat-card,.job-card,.intake-card,.invoice-row,.piano-card{
@@ -5098,4 +5099,4 @@ input,textarea,select,
   background:linear-gradient(90deg,var(--surface),color-mix(in srgb,var(--surface) 85%,transparent) 44%,color-mix(in srgb,var(--surface) 45%,transparent));
 }
 /* Keep readable text inherited across native dialogs and notification headers. */
-.dialog-header,.notification-drawer-header,.profile-menu,.mobile-more-popover{color:var(--ink)}
+.dialog-header,.notification-drawer,.notification-drawer-header,.profile-menu,.mobile-more-popover{color:var(--ink)}
