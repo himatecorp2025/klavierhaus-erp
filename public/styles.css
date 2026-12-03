@@ -648,9 +648,9 @@ body{background:
   --success:#27845d;
   --shadow:0 10px 30px rgba(19,27,40,.07);
   --radius:16px;
-  --sidebar-bg:#11151b;
-  --sidebar-ink:#eef2f7;
-  --sidebar-muted:#929aa7;
+  --sidebar-bg:#fbfaf7;
+  --sidebar-ink:#252421;
+  --sidebar-muted:#6f6c66;
   --calendar-grid:rgba(31,39,51,.085);
   --calendar-hour:rgba(31,39,51,.14);
   --input-bg:#fff;
@@ -681,7 +681,8 @@ body{background:
 html,body{background:var(--bg);color:var(--ink)}
 body{
   background:var(--bg)!important;
-  transition:background .18s ease,color .18s ease;
+  /* Switch foreground and surface tokens atomically; keep component motion. */
+  transition:none;
 }
 a{color:var(--accent)}
 .panel,.stat-card,.job-card,.intake-card,.invoice-row,.piano-card{
@@ -4261,12 +4262,14 @@ input,textarea,select,
 @media(max-width:699px){.milestone-showcase{display:none!important}}
 
 /* Enterprise roadmap shell — unified Klavierhaus visual system */
-:root{
+:root,
+:root[data-theme="light"]{
   --kh-gold:#b58a45;--kh-gold-soft:#f2e8d7;--kh-serif:Georgia,"Times New Roman",serif;
   --sidebar-bg:#fbfaf7;--sidebar-ink:#252421;--sidebar-muted:#6f6c66;
+  --sidebar-accent-ink:#75531f;
 }
 :root[data-theme="dark"]{
-  --kh-gold:#d4a85c;--kh-gold-soft:#3a2f1d;--sidebar-bg:#0a1115;--sidebar-ink:#f5f2ea;--sidebar-muted:#a9b0b1;
+  --kh-gold:#d4a85c;--kh-gold-soft:#3a2f1d;--sidebar-bg:#0a1115;--sidebar-ink:#f5f2ea;--sidebar-muted:#a9b0b1;--sidebar-accent-ink:#f1ca83;
 }
 .app-shell,.app-shell.milestone-showcase-mode{
   display:grid!important;grid-template-columns:184px minmax(0,1fr)!important;min-height:100dvh;background:var(--bg)!important;
@@ -4283,8 +4286,8 @@ input,textarea,select,
 .sidebar-brand{display:grid!important;justify-items:center!important;gap:6px!important;text-align:center!important}
 .sidebar-brand img{width:52px!important;height:52px!important;border-radius:0!important;background:transparent!important;object-fit:contain!important}
 .sidebar-brand span{display:grid!important;justify-items:center!important}
-.sidebar-brand strong{font-family:var(--kh-serif)!important;font-size:15px!important;letter-spacing:.13em!important;font-weight:500!important;color:var(--kh-gold)!important;text-transform:uppercase}
-.sidebar-brand small{font-size:7px!important;letter-spacing:.2em!important;color:var(--kh-gold)!important;text-transform:uppercase}
+.sidebar-brand strong{font-family:var(--kh-serif)!important;font-size:15px!important;letter-spacing:.13em!important;font-weight:500!important;color:var(--sidebar-accent-ink)!important;text-transform:uppercase}
+.sidebar-brand small{font-size:7px!important;letter-spacing:.2em!important;color:var(--sidebar-accent-ink)!important;text-transform:uppercase}
 .sidebar-toggle{position:absolute;right:8px;top:8px;width:28px;height:28px;min-height:28px;border:0!important;background:transparent!important;color:var(--sidebar-muted)!important;font-size:16px}
 .sidebar-nav{gap:3px!important;padding:10px 10px!important}
 .sidebar-nav .nav-item{
@@ -4292,10 +4295,10 @@ input,textarea,select,
   color:var(--sidebar-muted)!important;font-size:11px!important;font-weight:650!important;
 }
 .sidebar-nav .nav-item:hover{background:color-mix(in srgb,var(--kh-gold) 7%,transparent)!important;color:var(--sidebar-ink)!important}
-.sidebar-nav .nav-item.active{background:var(--kh-gold-soft)!important;color:#75531f!important;box-shadow:none!important}
+.sidebar-nav .nav-item.active{background:var(--kh-gold-soft)!important;color:var(--sidebar-accent-ink)!important;box-shadow:none!important}
 :root[data-theme="dark"] .sidebar-nav .nav-item.active{color:#f1ca83!important}
 .nav-icon{width:24px!important;height:24px!important}.nav-svg{width:18px!important;height:18px!important;stroke-width:1.7!important}
-.sidebar-footer{border-top:1px solid var(--line)!important;color:var(--kh-gold)!important;text-align:center!important;font-size:7px!important;letter-spacing:.13em!important}
+.sidebar-footer{border-top:1px solid var(--line)!important;color:var(--sidebar-accent-ink)!important;text-align:center!important;font-size:7px!important;letter-spacing:.13em!important}
 .app-shell.sidebar-collapsed .sidebar-brand-row{padding:20px 8px!important}.app-shell.sidebar-collapsed .sidebar-brand img{width:42px!important;height:42px!important}.app-shell.sidebar-collapsed .sidebar-brand span{display:none!important}
 .app-main-column{background:var(--bg)}
 .app-header{
@@ -5030,3 +5033,70 @@ input,textarea,select,
 }
 
 .cms-gallery-resolution-guidance{margin:0 0 12px;font-size:12px;line-height:1.6;color:var(--muted)}
+
+/* Admin theme acceptance: preserve the approved roadmap geometry and artwork,
+   but use the current palette for every administrative surface in light mode. */
+:root[data-theme="light"] .milestone-roadmap-page,
+:root[data-theme="light"] .milestone-showcase{
+  --ms-bg:var(--bg);--ms-panel:var(--surface);--ms-panel-2:var(--surface-2);
+  --ms-side:var(--sidebar-bg);--ms-ink:var(--ink);--ms-muted:var(--muted);
+  --ms-line:var(--line);--ms-gold:var(--sidebar-accent-ink);--ms-gold-soft:var(--kh-gold-soft);
+  color:var(--ink)!important;
+}
+:root[data-theme="light"] .ms-growth-head{
+  background:var(--surface)!important;border-color:var(--line)!important;color:var(--ink)!important;
+}
+:root[data-theme="light"] .ms-growth-head .ms-job-copy{
+  background:linear-gradient(90deg,var(--surface) 0%,var(--surface) 68%,color-mix(in srgb,var(--surface) 72%,transparent) 84%,transparent 100%)!important;
+}
+:root[data-theme="light"] .ms-growth-head .ms-job-art::after{
+  background:linear-gradient(90deg,var(--surface) 0%,color-mix(in srgb,var(--surface) 68%,transparent) 28%,transparent 62%)!important;
+}
+:root[data-theme="light"] .ms-growth-head .ms-job-copy h1{color:var(--ink)!important;text-shadow:none!important}
+:root[data-theme="light"] .ms-growth-head .ms-reference{color:var(--sidebar-accent-ink)!important}
+:root[data-theme="light"] .ms-roadmap-panel,
+:root[data-theme="light"] .ms-shortcuts-grid .ms-info-card,
+:root[data-theme="light"] .ms-footer-grid .ms-craft,
+:root[data-theme="light"] .ms-footer-grid .ms-quote{
+  background:var(--surface)!important;border-color:var(--line)!important;color:var(--ink)!important;
+  box-shadow:var(--shadow)!important;
+}
+:root[data-theme="light"] .ms-roadmap-panel .ms-panel-head h2,
+:root[data-theme="light"] .roadmap-major h3,
+:root[data-theme="light"] .ms-shortcuts-grid .ms-info-card header strong,
+:root[data-theme="light"] .ms-shortcuts-grid .ms-info-card h3,
+:root[data-theme="light"] .ms-shortcuts-grid .ms-info-card dd,
+:root[data-theme="light"] .ms-footer-grid .ms-craft h2,
+:root[data-theme="light"] .ms-footer-grid .ms-quote blockquote{
+  color:var(--ink)!important;text-shadow:none!important;
+}
+:root[data-theme="light"] .ms-roadmap-panel .ms-panel-head p,
+:root[data-theme="light"] .roadmap-major>p,
+:root[data-theme="light"] .ms-shortcuts-grid .ms-info-card p,
+:root[data-theme="light"] .ms-footer-grid .ms-craft p{color:var(--muted)!important}
+:root[data-theme="light"] .ms-roadmap-panel .ms-panel-head button,
+:root[data-theme="light"] .ms-shortcuts-grid .ms-info-card>button{
+  background:var(--kh-gold-soft)!important;color:var(--sidebar-accent-ink)!important;
+  border-color:color-mix(in srgb,var(--kh-gold) 55%,var(--line))!important;box-shadow:none!important;
+}
+:root[data-theme="light"] .roadmap-major-slot.color-gold{color:#8b611e}
+:root[data-theme="light"] .roadmap-major-slot.color-cyan{color:#087885}
+:root[data-theme="light"] .roadmap-major-slot.color-blue{color:#426d9b}
+:root[data-theme="light"] .roadmap-major-slot.color-amber{color:#9b551a}
+:root[data-theme="light"] .roadmap-major-slot.color-green{color:#347342}
+:root[data-theme="light"] .roadmap-major-slot.color-red{color:#aa403b}
+:root[data-theme="light"] .roadmap-major-slot.color-violet{color:#7650a1}
+:root[data-theme="light"] .roadmap-major .ms-step-node{
+  background:radial-gradient(circle at 50% 35%,color-mix(in srgb,currentColor 12%,var(--surface)),var(--surface-2) 62%,var(--surface) 100%)!important;
+}
+:root[data-theme="light"] .roadmap-major .ms-step-stem i{background:var(--surface)}
+:root[data-theme="light"] .roadmap-substep{background:var(--surface-2)!important;color:var(--ink)!important}
+:root[data-theme="light"] .ms-shortcuts-grid .ms-info-card header svg,
+:root[data-theme="light"] .ms-shortcuts-grid .ms-info-card dt,
+:root[data-theme="light"] .ms-footer-grid .ms-craft span{color:var(--sidebar-accent-ink)!important}
+:root[data-theme="light"] .ms-footer-grid .ms-craft>div:last-child{background:var(--surface)!important}
+:root[data-theme="light"] .ms-footer-grid .ms-quote>div::after{
+  background:linear-gradient(90deg,var(--surface),color-mix(in srgb,var(--surface) 85%,transparent) 44%,color-mix(in srgb,var(--surface) 45%,transparent));
+}
+/* Keep readable text inherited across native dialogs and notification headers. */
+.dialog-header,.notification-drawer,.notification-drawer-header,.profile-menu,.mobile-more-popover{color:var(--ink)}

@@ -25,6 +25,7 @@ function v6ApplyBrandLogo(){
   if(loginUrl&&$("#loginBrandLogo"))$("#loginBrandLogo").src=v6BrandAssetUrl(loginUrl);
   if(appUrl){for(const img of [$("#headerBrandLogo"),$("#mobileBrandLogo")])if(img)img.src=v6BrandAssetUrl(appUrl);}
 }
+let v6ThemeSaveQueue=Promise.resolve();
 function v6ApplyTheme(theme,{save=false}={}){
   const next=state.user&&theme==="light"?"light":"dark";
   document.documentElement.dataset.theme=next;
@@ -33,9 +34,19 @@ function v6ApplyTheme(theme,{save=false}={}){
   document.querySelector('meta[name="theme-color"]')?.setAttribute("content",next==="dark"?"#0f1115":"#f6f7f9");
   if(state.user)localStorage.setItem(v6UserThemeKey(),next);
   $("#themeToggle")?.setAttribute("aria-pressed",String(next==="dark"));
+  for(const button of document.querySelectorAll("[data-user-theme]")){
+    const selected=button.dataset.userTheme===next;
+    button.classList.toggle("active",selected);button.setAttribute("aria-pressed",String(selected));
+  }
   if(save&&state.user){
     state.user.theme_preference=next;
-    void api("/api/me/preferences",{method:"PUT",body:JSON.stringify({theme:next})}).catch(error=>toast(humanError(error),"error"));
+    const owner=state.user.id;
+    // Serialize preference writes so rapid switches cannot persist an older theme.
+    v6ThemeSaveQueue=v6ThemeSaveQueue.catch(()=>{}).then(async()=>{
+      if(state.user?.id!==owner)return;
+      try{await api("/api/me/preferences",{method:"PUT",body:JSON.stringify({theme:next})});}
+      catch(error){if(state.user?.id===owner)toast(humanError(error),"error");}
+    });
   }
 }
 function v6ToggleTheme(){if(state.user)v6ApplyTheme(document.documentElement.dataset.theme==="dark"?"light":"dark",{save:true});}

@@ -1506,3 +1506,97 @@ test("round 11 migration backs up scheduler data and adds immutable reports with
  const current=new Database(oldDb);
  try{assert.equal(current.prepare("SELECT COUNT(*) n FROM seo_reports").get().n,0);assert.equal(current.prepare("SELECT revision FROM seo_scheduled_jobs WHERE job_key='HEALTH'").get().revision,"preserved");assert.deepEqual(current.pragma("foreign_key_check"),[]);}finally{current.close();}
 });
+
+
+test("admin theme acceptance: all views, SEO tabs, shared overlays and persisted user preference",{timeout:120000},async()=>{
+ await browserRun(async({send,evaluate,wait,errors})=>{
+  await send("Page.addScriptToEvaluateOnNewDocument",{source:"if(location.origin==="+JSON.stringify(origin)+"){sessionStorage.setItem('kh_token',"+JSON.stringify(superadmin)+");localStorage.setItem('kh_language','en');window.confirm=()=>true;}"});
+  await send("Emulation.setDeviceMetricsOverride",{width:1440,height:900,deviceScaleFactor:1,mobile:false});
+  await send("Page.navigate",{url:origin+"/#seo"});try{await wait("!!document.querySelector('.seo-metric')","admin boot");}catch(e){throw Error(e.message+" "+JSON.stringify({errors,view:await evaluate("typeof state!=='undefined'?state.view:null"),body:await evaluate("document.body.innerText.slice(0,600)")}));}
+  const failures=[],observations=[];
+  async function check(theme,context,selectors){
+   await sleep(220);
+   const report=await evaluate("("+((theme,selectors)=>{
+    // Canvas resolves rgb(), color(srgb ...), alpha and CSS color spaces.
+    const ctx=document.createElement("canvas").getContext("2d",{willReadFrequently:true});
+    const lum=c=>{ctx.clearRect(0,0,1,1);ctx.fillStyle=c;ctx.fillRect(0,0,1,1);const a=ctx.getImageData(0,0,1,1).data;if(!a[3])return null;const p=Array.from(a.slice(0,3)).map(v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;});return .2126*p[0]+.7152*p[1]+.0722*p[2];};
+    return {theme:document.documentElement.dataset.theme,scheme:getComputedStyle(document.documentElement).colorScheme,items:selectors.map(selector=>{
+     const node=document.querySelector(selector);if(!node)return {selector,missing:true};
+     const s=getComputedStyle(node),visible=node.getClientRects().length>0,background=s.backgroundColor,color=s.color,gradient=s.backgroundImage==="none"?null:s.backgroundImage,bg=lum(background)??(gradient?lum((gradient.match(/rgba?\([^)]*\)/g)||[]).filter(v=>!v.endsWith(", 0)")).at(-1)||background):null),fg=lum(color);
+     return {selector,visible,background,color,image:s.backgroundImage==="none"?null:s.backgroundImage,background_luminance:bg,contrast:bg===null||fg===null?null:(Math.max(bg,fg)+.05)/(Math.min(bg,fg)+.05)};
+    })};
+   }).toString()+")("+JSON.stringify(theme)+","+JSON.stringify(selectors)+")");
+   observations.push({theme,context,...report});
+   if(report.theme!==theme||report.scheme!==theme)failures.push(context+" theme/scheme mismatch");
+   for(const r of report.items){
+    if(r.missing||!r.visible){failures.push(context+" missing/hidden "+r.selector);continue;}
+    const v=r.background_luminance;
+    if(v===null||theme==="light"&&v<.55||theme==="dark"&&v>.25)failures.push(context+" "+theme+" "+r.selector+" bg="+r.background+" image="+r.image);
+    if(r.contrast!==null&&r.contrast<4.5)failures.push(context+" "+theme+" "+r.selector+" contrast="+r.contrast.toFixed(2));
+   }
+  }
+  async function apply(theme){
+   await evaluate("(()=>{if(document.documentElement.dataset.theme!=="+JSON.stringify(theme)+")document.querySelector('#themeToggle').click();return true})()");
+   await wait("document.documentElement.dataset.theme==="+JSON.stringify(theme),"theme "+theme);
+  }
+  const views=await evaluate("Array.from(activeViews)");assert.equal(views.length,13);
+  for(const view of views){
+   await evaluate("navTo("+JSON.stringify(view)+")");
+   await wait("state.view==="+JSON.stringify(view)+"&&!document.querySelector('#retryView')&&document.querySelector('#workspace').children.length>0","view "+view);
+   const selectors=[".app-sidebar",".app-header"];
+   if(view==="milestone")selectors.push(".ms-growth-head",".ms-roadmap-panel",".ms-shortcuts-grid .ms-info-card",".ms-footer-grid .ms-craft");
+   if(view==="cms")selectors.push(".cms-sidebar");
+   if(view==="seo")selectors.push(".seo-tabs",".seo-section");
+   for(const theme of ["light","dark"]) {await apply(theme);await check(theme,view,selectors);}
+  }
+  await evaluate("navTo('seo')");
+  const tabs=await evaluate("Array.from(document.querySelectorAll('[data-seo-tab]')).map(e=>e.dataset.seoTab)");assert.equal(tabs.length,12);
+  for(const tab of tabs){
+   await evaluate("document.querySelector('[data-seo-tab="+tab+"]').click()");
+   await wait("seoCenterState.section==="+JSON.stringify(tab)+"&&!!document.querySelector('#seoContent .seo-section')","SEO "+tab);
+   for(const theme of ["light","dark"]){await apply(theme);await check(theme,"seo/"+tab,[".app-sidebar",".seo-tabs",".seo-section"]);}
+  }
+  await evaluate("navTo('settings')");
+  await evaluate("document.querySelector('#profileButton').click()");
+  for(const theme of ["light","dark"]){await apply(theme);await evaluate("(()=>{if(document.querySelector('#profileMenu').hidden)document.querySelector('#profileButton').click();return true})()");await check(theme,"profile menu",[".profile-menu"]); }
+  await evaluate("v6CloseProfileMenu()");
+  await evaluate("document.querySelector('.notification-bell').click()");
+  await wait("!!document.querySelector('.notification-layer.open')","notification drawer");
+  for(const theme of ["light","dark"]){
+   const atomic=await evaluate("(()=>{v6ApplyTheme("+JSON.stringify(theme)+",{save:false});const drawer=document.querySelector('.notification-drawer'),header=document.querySelector('.notification-drawer-header');return getComputedStyle(drawer).color===getComputedStyle(header).color&&getComputedStyle(document.body).color===getComputedStyle(header).color})()");
+   assert.equal(atomic,true,"notification foreground changes atomically with "+theme+" surface");
+   await check(theme,"notification drawer",[".notification-drawer",".notification-drawer-header"]);
+  }
+  await evaluate("document.querySelector('.notification-backdrop').click()");
+  await evaluate("openDialog({title:'Theme fixture',body:'<label class=\"field\"><span>Input</span><input value=\"Theme input\"></label>'})");
+  for(const theme of ["light","dark"]){await evaluate("v6ApplyTheme("+JSON.stringify(theme)+",{save:false})");await check(theme,"main dialog",[".dialog-card",".dialog-header","#dialogBody input"]);}
+  await evaluate("openMiniDialog({title:'Nested fixture',body:'<input value=\"Nested\">'})");
+  for(const theme of ["light","dark"]){await evaluate("v6ApplyTheme("+JSON.stringify(theme)+",{save:false})");await check(theme,"nested dialog",[".mini-dialog-card",".mini-dialog-card>header",".mini-dialog input"]);}
+  await evaluate("document.querySelector('.mini-dialog').close();closeDialog()");
+  // Auxiliary module CSS is tested as a separate surface; the shared app uses its native dialog.
+  await evaluate("(async()=>{for(const href of ['/master-data.css','/workshop-v2.css']){await new Promise((ok,err)=>{const l=document.createElement('link');l.rel='stylesheet';l.href=href;l.onload=ok;l.onerror=err;document.head.append(l)})}return true})()");
+  for(const cls of ["md-dialog","wf2-dialog"]){
+   await evaluate("(()=>{const d=document.createElement('dialog');d.className="+JSON.stringify(cls)+";d.innerHTML='<header class=\"wf2-header\">Fixture</header><main><input value=\"Theme fixture\"></main>';document.body.append(d);d.showModal();return true})()");
+   for(const theme of ["light","dark"]){await evaluate("v6ApplyTheme("+JSON.stringify(theme)+",{save:false})");await check(theme,cls,["."+cls,"."+cls+" header","."+cls+" input"]);}
+   await evaluate("(()=>{const d=document.querySelector('."+cls+"');d.close();d.remove()})()");
+  }
+  await evaluate("navTo('seo')");
+  await send("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:1,mobile:false});
+  for(const theme of ["light","dark"]){
+   await evaluate("v6ApplyTheme("+JSON.stringify(theme)+",{save:false});v6CloseMore();v6OpenMore()");
+   await check(theme,"mobile navigation",[".mobile-nav",".mobile-more-popover",".mobile-more-card"]);
+   await evaluate("v6CloseMore()");
+  }
+  await send("Emulation.setDeviceMetricsOverride",{width:1440,height:900,deviceScaleFactor:1,mobile:false});
+  await evaluate("v6ToggleSidebar()");
+  for(const theme of ["light","dark"]){await apply(theme);await check(theme,"collapsed sidebar",[".app-sidebar"]);}
+  await evaluate("v6ToggleSidebar();v6ApplyTheme('light',{save:true});v6ApplyTheme('dark',{save:true});v6ApplyTheme('light',{save:true});v6ThemeSaveQueue");
+
+  await waitFor(()=>db.prepare("SELECT theme_preference FROM users WHERE id='SEO-SUPER'").get()?.theme_preference==="light","persisted light");
+  await send("Page.reload");await wait("state.user?.id==='SEO-SUPER'&&!!document.querySelector('.seo-metric')&&document.documentElement.dataset.theme==='light'","reload retains light");
+  await check("light","reloaded sidebar",[".app-sidebar"]);
+  const dir=process.env.SEO_BROWSER_EVIDENCE;if(dir){fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(path.join(dir,"admin-theme-observations.json"),JSON.stringify({observations,failures,errors},null,2));for(const theme of ["light","dark"]){await apply(theme);const snap=await send("Page.captureScreenshot",{format:"png"});fs.writeFileSync(path.join(dir,"admin-theme-"+theme+".png"),Buffer.from(snap.data,"base64"));}}
+  assert.deepEqual(errors,[]);
+  assert.deepEqual(failures,[]);
+ });
+});
