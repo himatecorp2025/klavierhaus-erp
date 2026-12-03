@@ -1,5 +1,7 @@
 # Klavierhaus marketingintegrációk – beállítási útmutató
 
+> Production SEO deployment: see [SEO-RELEASE.md](SEO-RELEASE.md). The Render-host values below are development/preview examples; production uses https://klavierhaus.com and enables indexing only for the public website after release checks.
+
 Ez az útmutató a jelenlegi adminfelülethez készült. A fejlesztési Render-oldal indexelése továbbra is legyen kikapcsolva. Éles mérés csak megfelelő adatkezelési tájékoztató és cookie-hozzájárulás mellett kapcsolható be.
 
 ## 1. Render-környezeti változók

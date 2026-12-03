@@ -87,6 +87,28 @@ test.after(async()=>{
   fs.rmSync(temp,{recursive:true,force:true});
 });
 
+test("ERP admin and APIs are excluded from indexing while public website images remain crawlable",async()=>{
+  const home=await request("/");
+  assert.equal(home.status,200);
+  assert.match(home.headers.get("x-robots-tag"),/noindex/);
+  assert.match(home.payload,/<meta name="robots" content="noindex, nofollow, noarchive">/);
+  const robots=await request("/robots.txt");
+  assert.equal(robots.status,200);
+  assert.match(robots.payload,/Disallow: \/api\//);
+  assert.match(robots.payload,/Allow: \/uploads\/website\//);
+  const privateSeo=await request("/api/marketing/seo");
+  assert.equal(privateSeo.status,401);
+  assert.match(privateSeo.headers.get("x-robots-tag"),/noindex/);
+  const imagePath=path.join(temp,"uploads","website","seo-test.png");
+  fs.writeFileSync(imagePath,Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aezsAAAAASUVORK5CYII=","base64"));
+  try{
+    const img=await fetch(origin+"/uploads/website/seo-test.png");
+    assert.equal(img.status,200);
+    assert.equal(img.headers.get("x-robots-tag"),null);
+    await img.arrayBuffer();
+  }finally{fs.unlinkSync(imagePath);}
+});
+
 test("operations enhancements persist staff profiles, Milestone and full XLSX export",async()=>{
   const token=await login("admin.final@example.com");
   const skill=await request("/api/staff-skills",{token,method:"POST",body:{name_en:"Concert Preparation",name_hu:"Koncert-előkészítés",description_en:"Concert preparation and final technical setup"}});

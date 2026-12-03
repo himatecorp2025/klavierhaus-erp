@@ -467,8 +467,7 @@ function registerWebsiteConversationRoutes({
     res.type(attachment.mime_type).download(filePath,attachment.original_name);
   });
 
-  const inactivityTimer=setInterval(()=>{try{closeStaleConversations();}catch(error){console.warn("[CUSTOMER-CONVERSATION-INACTIVITY]",error.message);}},5000);
-  inactivityTimer.unref?.();
+  const inactivityTask=require("./background-task").createBackgroundTask({name:"CUSTOMER-CONVERSATION-INACTIVITY",run:closeStaleConversations,intervalMs:5000,isAvailable:()=>db.open});
 
   app.get("/api/support/holidays",auth,admin,(_req,res)=>res.json(db.prepare("SELECT * FROM support_holidays ORDER BY holiday_date").all()));
   app.put("/api/support/holidays/:date",auth,admin,(req,res)=>{
@@ -478,6 +477,7 @@ function registerWebsiteConversationRoutes({
       .run(date,clean(req.body?.label,240)||null,req.body?.enabled===false?0:1,req.user.id);
     res.json(db.prepare("SELECT * FROM support_holidays WHERE holiday_date=?").get(date));
   });
+  return {inactivityTask};
 }
 
 module.exports={registerWebsiteConversationRoutes,PUBLIC_CATEGORIES};

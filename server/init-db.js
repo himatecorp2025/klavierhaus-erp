@@ -594,6 +594,56 @@ for(const table of ["intake_assessment_email_log","workshop_invoice_checkouts"])
 }
 // Ensure existing showroom data is recoverable before the new price columns are introduced.
 showroomPricingPreMigrationBackup();
+if(tableExists("app_settings")&&tableExists("seo_scheduled_jobs")&&!tableExists("seo_reports")){
+  const target=path.join(backupDir,"seo-reporting-pre-migration-"+new Date().toISOString().replace(/[:.]/g,"-")+".sqlite");
+  db.prepare("VACUUM INTO ?").run(target);
+  const backup=new Database(target,{readonly:true,fileMustExist:true});
+  try{if(backup.pragma("integrity_check",{simple:true})!=="ok")throw new Error("SEO_REPORTING_BACKUP_INTEGRITY_FAILED");}finally{backup.close();}
+}
+if(tableExists("app_settings")&&tableExists("seo_audit_runs")&&!tableExists("seo_scheduled_jobs")){
+  const target=path.join(backupDir,"seo-runtime-pre-migration-"+new Date().toISOString().replace(/[:.]/g,"-")+".sqlite");
+  db.prepare("VACUUM INTO ?").run(target);
+  const backup=new Database(target,{readonly:true,fileMustExist:true});
+  try{if(backup.pragma("integrity_check",{simple:true})!=="ok")throw new Error("SEO_RUNTIME_BACKUP_INTEGRITY_FAILED");}finally{backup.close();}
+}
+if(tableExists("app_settings")&&tableExists("seo_competitors")&&!tableExists("seo_audit_runs")){
+  const target=path.join(backupDir,"seo-audit-pre-migration-"+new Date().toISOString().replace(/[:.]/g,"-")+".sqlite");
+  db.prepare("VACUUM INTO ?").run(target);
+  const backup=new Database(target,{readonly:true,fileMustExist:true});
+  try{if(backup.pragma("integrity_check",{simple:true})!=="ok")throw new Error("SEO_AUDIT_BACKUP_INTEGRITY_FAILED");}finally{backup.close();}
+}
+if(tableExists("app_settings")&&tableExists("seo_keyword_research_runs")&&!tableExists("seo_competitors")){
+  const target=path.join(backupDir,"seo-competitors-pre-migration-"+new Date().toISOString().replace(/[:.]/g,"-")+".sqlite");
+  db.prepare("VACUUM INTO ?").run(target);
+  const backup=new Database(target,{readonly:true,fileMustExist:true});
+  try{if(backup.pragma("integrity_check",{simple:true})!=="ok")throw new Error("SEO_COMPETITOR_BACKUP_INTEGRITY_FAILED");}finally{backup.close();}
+}
+if(tableExists("app_settings")&&tableExists("seo_provider_reports")&&!tableExists("seo_keyword_research_runs")){
+  const target=path.join(backupDir,"seo-keyword-research-pre-migration-"+new Date().toISOString().replace(/[:.]/g,"-")+".sqlite");
+  db.prepare("VACUUM INTO ?").run(target);
+  const backup=new Database(target,{readonly:true,fileMustExist:true});
+  try{if(backup.pragma("integrity_check",{simple:true})!=="ok")throw new Error("SEO_RESEARCH_BACKUP_INTEGRITY_FAILED");}finally{backup.close();}
+}
+if(tableExists("app_settings")&&tableExists("seo_page_metadata")&&!tableExists("seo_provider_reports")){
+  const target=path.join(backupDir,"seo-measurements-pre-migration-"+new Date().toISOString().replace(/[:.]/g,"-")+".sqlite");
+  db.prepare("VACUUM INTO ?").run(target);
+  const backup=new Database(target,{readonly:true,fileMustExist:true});
+  try{if(backup.pragma("integrity_check",{simple:true})!=="ok")throw new Error("SEO_MEASUREMENT_BACKUP_INTEGRITY_FAILED");}finally{backup.close();}
+}
+if(tableExists("app_settings")&&!tableExists("seo_page_metadata")&&tableExists("seo_keywords")){
+  const target=path.join(backupDir,"seo-pages-pre-migration-"+new Date().toISOString().replace(/[:.]/g,"-")+".sqlite");
+  db.prepare("VACUUM INTO ?").run(target);
+  const backup=new Database(target,{readonly:true,fileMustExist:true});
+  try{if(backup.pragma("integrity_check",{simple:true})!=="ok")throw new Error("SEO_PAGE_BACKUP_INTEGRITY_FAILED");}finally{backup.close();}
+  console.log("[SEO] Verified page metadata pre-migration backup: "+target);
+}
+if(tableExists("app_settings")&&!tableExists("seo_keywords")){
+  const target=path.join(backupDir,"seo-keywords-pre-migration-"+new Date().toISOString().replace(/[:.]/g,"-")+".sqlite");
+  db.prepare("VACUUM INTO ?").run(target);
+  const backup=new Database(target,{readonly:true,fileMustExist:true});
+  try{if(backup.pragma("integrity_check",{simple:true})!=="ok")throw new Error("SEO_BACKUP_INTEGRITY_FAILED");}finally{backup.close();}
+  console.log("[SEO] Verified pre-migration backup created: "+target);
+}
 // Retire the former public event/ticket system before canonical schema creation.
 prepareEventManagementRetirement();
 // Existing production databases already have private_appointments/intake_leads/clients.

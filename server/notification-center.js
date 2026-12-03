@@ -63,7 +63,7 @@ function createNotificationCenter({db,env=process.env}={}){
   }
   function countActive(userId){
     return Number(db.prepare(`SELECT COUNT(*) count FROM notification_recipients r JOIN notification_events n ON n.id=r.notification_id
-      WHERE r.user_id=? AND n.resolved_at IS NULL AND r.acknowledged_at IS NULL
+      WHERE r.user_id=? AND (n.category<>'SEO_ALERT' OR EXISTS(SELECT 1 FROM users u WHERE u.id=r.user_id AND u.status='Active' AND (u.role IN ('ADMIN','SUPERADMIN') OR COALESCE(u.is_superadmin,0)=1))) AND n.resolved_at IS NULL AND r.acknowledged_at IS NULL
       AND (r.snoozed_until IS NULL OR datetime(r.snoozed_until)<=CURRENT_TIMESTAMP)`).get(userId)?.count||0);
   }
   async function sendPush(userId,event){
@@ -89,7 +89,7 @@ function createNotificationCenter({db,env=process.env}={}){
     category="SYSTEM",entityType="SYSTEM",entityId="SYSTEM",titleEn="Klavierhaus update",titleHu="Klavierhaus frissítés",
     bodyEn="",bodyHu="",actionUrl="",severity="INFO",actorUserId=null,recipients=null
   }={}){
-    const eventId=id("NOTIF"),targets=[...new Set((Array.isArray(recipients)&&recipients.length?recipients:enabledUsers()).filter(Boolean))];
+    const eventId=id("NOTIF"),targets=[...new Set((Array.isArray(recipients)&&recipients.length?recipients:enabledUsers()).filter(Boolean))].filter(userId=>category!=="SEO_ALERT"||isAdmin(db.prepare("SELECT role,is_superadmin FROM users WHERE id=? AND status='Active'").get(userId)));
     db.transaction(()=>{
       db.prepare(`INSERT INTO notification_events(id,category,entity_type,entity_id,title_en,title_hu,body_en,body_hu,action_url,severity,created_by_user_id)
         VALUES(?,?,?,?,?,?,?,?,?,?,?)`).run(eventId,clean(category,80),clean(entityType,80),clean(entityId,240),clean(titleEn,240),clean(titleHu,240),clean(bodyEn,1000),clean(bodyHu,1000),clean(actionUrl,1000),["INFO","SUCCESS","WARNING","URGENT"].includes(severity)?severity:"INFO",actorUserId||null);
@@ -157,13 +157,13 @@ function createNotificationCenter({db,env=process.env}={}){
     const pref=preference(userId);if(!Number(pref?.notifications_enabled))return {notifications:[],unread_count:0,active_count:0,preferences:pref,push_configured:pushConfigured};
     const rows=db.prepare(`SELECT n.*,r.read_at,r.snoozed_until,r.acknowledged_at
       FROM notification_recipients r JOIN notification_events n ON n.id=r.notification_id
-      WHERE r.user_id=? AND n.resolved_at IS NULL AND r.acknowledged_at IS NULL
+      WHERE r.user_id=? AND (n.category<>'SEO_ALERT' OR EXISTS(SELECT 1 FROM users u WHERE u.id=r.user_id AND u.status='Active' AND (u.role IN ('ADMIN','SUPERADMIN') OR COALESCE(u.is_superadmin,0)=1))) AND n.resolved_at IS NULL AND r.acknowledged_at IS NULL
       AND (r.snoozed_until IS NULL OR datetime(r.snoozed_until)<=CURRENT_TIMESTAMP)
       ORDER BY n.created_at DESC,n.id DESC LIMIT 200`).all(userId);
     return {notifications:rows,unread_count:rows.filter(row=>!row.read_at).length,active_count:rows.length,preferences:preference(userId),push_configured:pushConfigured};
   }
   function visible(userId,notificationId){
-    return Boolean(db.prepare("SELECT 1 FROM notification_recipients WHERE user_id=? AND notification_id=?").get(userId,notificationId));
+    return Boolean(db.prepare("SELECT 1 FROM notification_recipients r JOIN notification_events n ON n.id=r.notification_id WHERE r.user_id=? AND r.notification_id=? AND (n.category<>'SEO_ALERT' OR EXISTS(SELECT 1 FROM users u WHERE u.id=r.user_id AND u.status='Active' AND (u.role IN ('ADMIN','SUPERADMIN') OR COALESCE(u.is_superadmin,0)=1)))").get(userId,notificationId));
   }
   function snooze(userId,notificationId,{hours=3,until=null}={}){
     if(!visible(userId,notificationId))throw Object.assign(new Error("NOTIFICATION_NOT_FOUND"),{status:404});

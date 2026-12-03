@@ -218,7 +218,8 @@ test("dynamic public piano routes are derived from live showroom brands",()=>{
   assert.match(publicServer,/pianoBrandContentKey\(brand\)/);
   assert.match(publicServer,/uniquePianoBrands\(allItems,allBrands\)\.find/);
   assert.match(publicServer,/erpClient\.content\(pianoBrandContentKey\(brand\),language\)/);
-  assert.match(publicServer,/uniquePianoBrands\(values\[0\]\)\.flatMap/);
+  assert.match(publicServer,/uniquePianoBrands\(\[\.\.\.values\[0\], \.\.\.values\[1\]\], values\[6\]\)\.flatMap/);
+  assert.match(publicServer,/erpClient\.pianoBrands\(\)/);
 });
 
 test("CMS piano brand grids include a per-brand add-piano card and seeded brand editor",()=>{

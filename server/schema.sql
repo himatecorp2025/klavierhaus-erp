@@ -1720,3 +1720,360 @@ CREATE TABLE IF NOT EXISTS document_archive (
 );
 CREATE INDEX IF NOT EXISTS idx_document_archive_category_time ON document_archive(category,archived_at DESC);
 CREATE INDEX IF NOT EXISTS idx_document_archive_entity ON document_archive(entity_type,entity_id);
+
+
+-- SEO 2.0 keyword catalogue; app_settings.website_seo_settings is the
+-- backward-compatible, transactional public projection of the assignments.
+CREATE TABLE IF NOT EXISTS seo_keywords (
+  id TEXT PRIMARY KEY,
+  phrase TEXT NOT NULL CHECK(length(phrase) BETWEEN 1 AND 120),
+  phrase_key TEXT NOT NULL,
+  language TEXT NOT NULL CHECK(language IN ('en','hu')),
+  country TEXT NOT NULL DEFAULT '',
+  region TEXT NOT NULL DEFAULT '',
+  region_key TEXT NOT NULL DEFAULT '',
+  category TEXT NOT NULL DEFAULT '',
+  intent TEXT NOT NULL DEFAULT 'UNKNOWN' CHECK(intent IN ('UNKNOWN','INFORMATIONAL','NAVIGATIONAL','COMMERCIAL','TRANSACTIONAL')),
+  priority TEXT NOT NULL DEFAULT 'NORMAL' CHECK(priority IN ('LOW','NORMAL','HIGH','CRITICAL')),
+  business_relevance INTEGER CHECK(business_relevance BETWEEN 0 AND 100),
+  status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK(status IN ('ACTIVE','ARCHIVED')),
+  source TEXT NOT NULL CHECK(source IN ('LEGACY','MANUAL','CSV')),
+  revision TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(phrase_key,language,country,region_key)
+);
+CREATE TABLE IF NOT EXISTS seo_page_keywords (
+  keyword_id TEXT NOT NULL REFERENCES seo_keywords(id) ON DELETE CASCADE,
+  page_key TEXT NOT NULL,
+  sort_order INTEGER NOT NULL DEFAULT 0 CHECK(sort_order >= 0),
+  PRIMARY KEY(keyword_id,page_key)
+);
+CREATE TABLE IF NOT EXISTS seo_keyword_metrics (
+  id TEXT PRIMARY KEY,
+  keyword_id TEXT NOT NULL REFERENCES seo_keywords(id) ON DELETE CASCADE,
+  source TEXT NOT NULL,
+  observed_at TEXT NOT NULL,
+  period_start TEXT,
+  period_end TEXT,
+  search_volume INTEGER CHECK(search_volume >= 0),
+  ads_competition_index INTEGER CHECK(ads_competition_index BETWEEN 0 AND 100),
+  average_position REAL CHECK(average_position >= 1),
+  impressions INTEGER CHECK(impressions >= 0),
+  clicks INTEGER CHECK(clicks >= 0),
+  ctr REAL CHECK(ctr BETWEEN 0 AND 1),
+  trend_percent REAL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(keyword_id,source,observed_at,period_start,period_end)
+);
+CREATE TABLE IF NOT EXISTS seo_keyword_state (
+  id INTEGER PRIMARY KEY CHECK(id=1),
+  projection_hash TEXT NOT NULL,
+  revision TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_seo_keywords_filter ON seo_keywords(status,language,country,priority);
+CREATE INDEX IF NOT EXISTS idx_seo_page_keywords_page ON seo_page_keywords(page_key,sort_order,keyword_id);
+CREATE INDEX IF NOT EXISTS idx_seo_keyword_metrics_latest ON seo_keyword_metrics(keyword_id,observed_at DESC);
+
+-- SEO page extensions: native CMS/catalog fields remain the content source.
+CREATE TABLE IF NOT EXISTS seo_page_metadata (
+  page_key TEXT NOT NULL,
+  language TEXT NOT NULL CHECK(language IN ('en','hu')),
+  metadata_json TEXT NOT NULL DEFAULT '{}',
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY(page_key,language)
+);
+CREATE TABLE IF NOT EXISTS seo_page_canonical (
+  page_key TEXT PRIMARY KEY,
+  target_key TEXT NOT NULL CHECK(page_key<>target_key),
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS seo_page_history (
+  id TEXT PRIMARY KEY,
+  page_key TEXT NOT NULL,
+  language TEXT NOT NULL CHECK(language IN ('en','hu')),
+  before_json TEXT NOT NULL,
+  after_json TEXT NOT NULL,
+  actor_id TEXT,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS seo_redirects (
+  old_path TEXT PRIMARY KEY,
+  page_key TEXT NOT NULL,
+  language TEXT NOT NULL CHECK(language IN ('en','hu')),
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_seo_page_history ON seo_page_history(page_key,language,created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_seo_redirects_page ON seo_redirects(page_key,language);
+
+-- SEO provider observations: explicit property, request period and source.
+CREATE TABLE IF NOT EXISTS seo_provider_reports (
+  id TEXT PRIMARY KEY,
+  provider TEXT NOT NULL CHECK(provider IN ('SEARCH_CONSOLE','GA4','CLARITY')),
+  resource TEXT NOT NULL,
+  report_key TEXT NOT NULL,
+  request_json TEXT NOT NULL,
+  result_json TEXT NOT NULL,
+  observed_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_seo_provider_reports_latest ON seo_provider_reports(provider,resource,report_key,observed_at DESC);
+CREATE TABLE IF NOT EXISTS seo_sync_history (
+  id TEXT PRIMARY KEY,
+  provider TEXT NOT NULL,
+  resource TEXT NOT NULL,
+  operation TEXT NOT NULL,
+  report_key TEXT NOT NULL,
+  started_at TEXT NOT NULL,
+  finished_at TEXT,
+  status TEXT NOT NULL CHECK(status IN ('RUNNING','SUCCESS','ERROR')),
+  error_code TEXT,
+  report_id TEXT REFERENCES seo_provider_reports(id) ON DELETE SET NULL
+);
+CREATE INDEX IF NOT EXISTS idx_seo_sync_provider ON seo_sync_history(provider,resource,started_at DESC);
+CREATE TABLE IF NOT EXISTS seo_indexing_status (
+  property_url TEXT NOT NULL,
+  inspection_url TEXT NOT NULL,
+  page_key TEXT NOT NULL,
+  language TEXT NOT NULL CHECK(language IN ('en','hu')),
+  result_json TEXT NOT NULL,
+  observed_at TEXT NOT NULL,
+  PRIMARY KEY(property_url,inspection_url)
+);
+
+-- Keyword Planner research snapshots. Imports are explicitly attributed to an uploaded source.
+CREATE TABLE IF NOT EXISTS seo_keyword_research_runs (
+  id TEXT PRIMARY KEY,
+  source TEXT NOT NULL CHECK(source IN ('GOOGLE_ADS_KEYWORD_PLANNER','KEYWORD_PLANNER_CSV_DECLARED')),
+  resource TEXT NOT NULL,
+  request_json TEXT NOT NULL,
+  request_hash TEXT NOT NULL,
+  result_json TEXT,
+  status TEXT NOT NULL CHECK(status IN ('RUNNING','SUCCESS','ERROR')),
+  error_code TEXT,
+  created_by TEXT,
+  started_at TEXT NOT NULL,
+  observed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_seo_research_cache ON seo_keyword_research_runs(source,resource,request_hash,observed_at DESC);
+CREATE TABLE IF NOT EXISTS seo_keyword_research_links (
+  run_id TEXT NOT NULL REFERENCES seo_keyword_research_runs(id) ON DELETE CASCADE,
+  result_key TEXT NOT NULL,
+  keyword_id TEXT NOT NULL REFERENCES seo_keywords(id) ON DELETE CASCADE,
+  metric_id TEXT REFERENCES seo_keyword_metrics(id) ON DELETE SET NULL,
+  observation_json TEXT NOT NULL DEFAULT '{}',
+  PRIMARY KEY(run_id,result_key,keyword_id)
+);
+CREATE INDEX IF NOT EXISTS idx_seo_research_link_metric ON seo_keyword_research_links(metric_id);
+CREATE TABLE IF NOT EXISTS seo_keyword_geo_targets (
+  resource_name TEXT PRIMARY KEY,
+  country TEXT NOT NULL,
+  name TEXT NOT NULL,
+  canonical_name TEXT NOT NULL,
+  target_type TEXT NOT NULL,
+  verified_at TEXT NOT NULL
+);
+
+-- Competitor registry and immutable, bounded public-page observations.
+CREATE TABLE IF NOT EXISTS seo_competitors (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  origin TEXT NOT NULL UNIQUE,
+  host_key TEXT NOT NULL UNIQUE,
+  notes TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL CHECK(status IN ('ACTIVE','ARCHIVED')),
+  permission_reviewed_at TEXT NOT NULL,
+  permission_reviewed_by TEXT,
+  revision TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS seo_competitor_snapshots (
+  id TEXT PRIMARY KEY,
+  competitor_id TEXT NOT NULL REFERENCES seo_competitors(id) ON DELETE CASCADE,
+  request_json TEXT NOT NULL,
+  result_json TEXT,
+  status TEXT NOT NULL CHECK(status IN ('RUNNING','SUCCESS','PARTIAL','ERROR')),
+  error_code TEXT,
+  started_at TEXT NOT NULL,
+  finished_at TEXT,
+  created_by TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_seo_competitor_snapshots_history ON seo_competitor_snapshots(competitor_id,started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_seo_competitor_snapshots_status ON seo_competitor_snapshots(status,started_at);
+
+CREATE TABLE IF NOT EXISTS seo_competitor_external_reports (
+  id TEXT PRIMARY KEY,
+  competitor_id TEXT NOT NULL REFERENCES seo_competitors(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK(kind IN ('SERP','BACKLINKS','LAB_PERFORMANCE')),
+  digest TEXT NOT NULL,
+  source_name TEXT NOT NULL,
+  source_reference TEXT NOT NULL,
+  observed_date TEXT NOT NULL,
+  result_json TEXT NOT NULL,
+  created_by TEXT,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(competitor_id,digest)
+);
+CREATE INDEX IF NOT EXISTS idx_seo_competitor_external_history ON seo_competitor_external_reports(competitor_id,observed_date DESC);
+
+-- Resumable, immutable SEO audit observations and verification-driven issues.
+CREATE TABLE IF NOT EXISTS seo_audit_runs (
+  id TEXT PRIMARY KEY,
+  origin TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('PENDING','RUNNING','COMPLETE','PARTIAL','ERROR','CANCELLED')),
+  request_json TEXT NOT NULL,
+  site_json TEXT,
+  summary_json TEXT,
+  lease_token TEXT,
+  lease_until TEXT,
+  error_code TEXT,
+  created_by TEXT,
+  started_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_seo_audit_runs_history ON seo_audit_runs(started_at DESC);
+CREATE TABLE IF NOT EXISTS seo_audit_pages (
+  run_id TEXT NOT NULL REFERENCES seo_audit_runs(id) ON DELETE CASCADE,
+  url TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK(kind IN ('PUBLISHED','DISCOVERED','REDIRECT','EXTERNAL')),
+  expected_json TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('PENDING','DONE')),
+  result_json TEXT,
+  observed_at TEXT,
+  PRIMARY KEY(run_id,url)
+);
+CREATE INDEX IF NOT EXISTS idx_seo_audit_pages_pending ON seo_audit_pages(run_id,status,kind);
+CREATE TABLE IF NOT EXISTS seo_audit_results (
+  run_id TEXT NOT NULL REFERENCES seo_audit_runs(id) ON DELETE CASCADE,
+  code TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  category TEXT NOT NULL,
+  severity TEXT NOT NULL CHECK(severity IN ('CRITICAL','HIGH','MEDIUM','LOW','INFO')),
+  outcome TEXT NOT NULL CHECK(outcome IN ('PASS','FAIL','UNKNOWN','NA')),
+  scored INTEGER NOT NULL CHECK(scored IN (0,1)),
+  detail_json TEXT NOT NULL,
+  PRIMARY KEY(run_id,code,subject)
+);
+CREATE TABLE IF NOT EXISTS seo_issues (
+  id TEXT PRIMARY KEY,
+  code TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  category TEXT NOT NULL,
+  severity TEXT NOT NULL CHECK(severity IN ('CRITICAL','HIGH','MEDIUM','LOW','INFO')),
+  state TEXT NOT NULL CHECK(state IN ('OPEN','IN_PROGRESS','VERIFICATION','RESOLVED')),
+  first_seen_at TEXT NOT NULL,
+  last_seen_at TEXT NOT NULL,
+  last_checked_at TEXT NOT NULL,
+  last_run_id TEXT NOT NULL REFERENCES seo_audit_runs(id),
+  occurrence_count INTEGER NOT NULL DEFAULT 1,
+  detail_json TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  resolved_at TEXT,
+  revision TEXT NOT NULL,
+  UNIQUE(code,subject)
+);
+CREATE INDEX IF NOT EXISTS idx_seo_issues_state ON seo_issues(state,severity,last_seen_at DESC);
+CREATE TABLE IF NOT EXISTS seo_issue_events (
+  id TEXT PRIMARY KEY,
+  issue_id TEXT NOT NULL REFERENCES seo_issues(id) ON DELETE CASCADE,
+  run_id TEXT REFERENCES seo_audit_runs(id),
+  event TEXT NOT NULL,
+  from_state TEXT,
+  to_state TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  actor TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_seo_issue_events ON seo_issue_events(issue_id,created_at DESC);
+
+-- Round 10: independent field/lab observations, persistent scheduler and alerts.
+CREATE TABLE IF NOT EXISTS seo_performance_measurements (
+  id TEXT PRIMARY KEY,
+  source TEXT NOT NULL CHECK(source IN ('CRUX','LIGHTHOUSE')),
+  scope TEXT NOT NULL CHECK(scope IN ('URL','ORIGIN')),
+  target TEXT NOT NULL,
+  device TEXT NOT NULL CHECK(device IN ('MOBILE','DESKTOP')),
+  status TEXT NOT NULL CHECK(status IN ('RUNNING','SUCCESS','NO_DATA','ERROR')),
+  result_json TEXT,
+  error_code TEXT,
+  started_at TEXT NOT NULL,
+  finished_at TEXT,
+  created_by TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_seo_performance_target ON seo_performance_measurements(source,scope,target,device,started_at DESC);
+CREATE TABLE IF NOT EXISTS seo_scheduled_jobs (
+  job_key TEXT PRIMARY KEY,
+  enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+  interval_seconds INTEGER NOT NULL,
+  next_run_at TEXT NOT NULL,
+  lease_token TEXT,
+  lease_until TEXT,
+  consecutive_failures INTEGER NOT NULL DEFAULT 0,
+  last_status TEXT,
+  last_error TEXT,
+  last_started_at TEXT,
+  last_finished_at TEXT,
+  cursor_json TEXT NOT NULL DEFAULT '{}',
+  revision TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_seo_scheduled_due ON seo_scheduled_jobs(enabled,next_run_at);
+CREATE TABLE IF NOT EXISTS seo_job_runs (
+  id TEXT PRIMARY KEY,
+  job_key TEXT NOT NULL REFERENCES seo_scheduled_jobs(job_key),
+  status TEXT NOT NULL CHECK(status IN ('RUNNING','SUCCESS','PARTIAL','CONTINUE','SKIPPED','BLOCKED','ERROR','INTERRUPTED')),
+  result_json TEXT,
+  error_code TEXT,
+  started_at TEXT NOT NULL,
+  finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_seo_job_runs_history ON seo_job_runs(job_key,started_at DESC);
+CREATE TABLE IF NOT EXISTS seo_runtime_state (
+  singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+  heartbeat_at TEXT,
+  instance_id TEXT
+);
+CREATE TABLE IF NOT EXISTS seo_alerts (
+  id TEXT PRIMARY KEY,
+  source TEXT NOT NULL CHECK(source IN ('AUDIT','MONITOR','SCHEDULER','PERFORMANCE')),
+  code TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  severity TEXT NOT NULL CHECK(severity IN ('CRITICAL','HIGH','MEDIUM','LOW','INFO')),
+  state TEXT NOT NULL CHECK(state IN ('ACTIVE','RESOLVED')),
+  evidence_json TEXT NOT NULL,
+  first_seen_at TEXT NOT NULL,
+  last_seen_at TEXT NOT NULL,
+  last_checked_at TEXT NOT NULL,
+  resolved_at TEXT,
+  occurrences INTEGER NOT NULL DEFAULT 1,
+  observation_key TEXT NOT NULL,
+  UNIQUE(source,code,subject)
+);
+CREATE INDEX IF NOT EXISTS idx_seo_alerts_state ON seo_alerts(state,severity,last_seen_at DESC);
+CREATE TABLE IF NOT EXISTS seo_alert_events (
+  id TEXT PRIMARY KEY,
+  alert_id TEXT NOT NULL REFERENCES seo_alerts(id) ON DELETE CASCADE,
+  event TEXT NOT NULL CHECK(event IN ('DETECTED','REOPENED','RESOLVED','ESCALATED')),
+  created_at TEXT NOT NULL,
+  observation_key TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_seo_alert_events_history ON seo_alert_events(alert_id,created_at DESC);
+
+-- Round 11: immutable management reports and exact-period report lookup.
+CREATE TABLE IF NOT EXISTS seo_reports (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL CHECK(kind IN ('CUSTOM','WEEKLY','MONTHLY')),
+  trigger TEXT NOT NULL CHECK(trigger IN ('MANUAL','SCHEDULED')),
+  period_start TEXT NOT NULL,
+  period_end TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('COMPLETE','PARTIAL')),
+  snapshot_json TEXT NOT NULL,
+  sha256 TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  created_by TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_seo_reports_history ON seo_reports(created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_seo_reports_scheduled ON seo_reports(kind,period_start,period_end) WHERE trigger='SCHEDULED';
+CREATE INDEX IF NOT EXISTS idx_seo_provider_report_period ON seo_provider_reports(provider,resource,json_extract(request_json,'$.start'),json_extract(request_json,'$.end'),observed_at DESC);
+CREATE INDEX IF NOT EXISTS idx_seo_performance_finished ON seo_performance_measurements(finished_at DESC);
+CREATE INDEX IF NOT EXISTS idx_seo_audit_finished ON seo_audit_runs(finished_at DESC);

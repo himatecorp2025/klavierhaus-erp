@@ -1,0 +1,197 @@
+/* SEO Management Center: scoped to the existing ERP theme. */
+.seo-layout{display:grid;grid-template-columns: minmax(180px,220px) minmax(0,1fr);gap:18px;align-items:start;min-width:0}
+.seo-tabs{display:grid;gap:4px;padding:8px;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);min-width:0}
+.seo-tab{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;border:1px solid transparent;border-radius:10px;background:transparent;color:var(--muted);text-align:left;min-height:44px;font-weight:650;font-size:13px}
+.seo-tab small{font-size:10px;opacity:.8;white-space:nowrap}
+.seo-tab:hover{background:var(--surface-2);color:var(--ink)}
+.seo-tab.active{background:var(--accent-soft);color:var(--accent);border-color:var(--accent)}
+.seo-tab:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.seo-content{display:grid;gap:16px;min-width:0}
+.seo-section{display:grid;gap:14px;padding:20px;border:1px solid var(--line);background:var(--surface);border-radius:var(--radius);min-width:0}
+.seo-section h2{font-size:18px;margin:0;color:var(--ink)}
+.seo-section p{margin:0;line-height:1.55;overflow-wrap:anywhere}
+.seo-help{color:var(--muted);font-size:13px}
+.seo-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:10px}
+.seo-metric{display:flex;flex-direction:column;justify-content:space-between;gap:8px;min-width:0;min-height:100px;border:1px solid var(--line);border-radius:12px;padding:13px;background:var(--surface-2);overflow-wrap:anywhere}
+.seo-metric span,.seo-metric small{color:var(--muted);font-size:12px}
+.seo-metric strong{font-size:27px;font-weight:700;font-variant-numeric:tabular-nums}
+.seo-provider-list{display:grid;gap:8px}
+.seo-provider{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;border:1px solid var(--line);border-radius:12px;padding:12px}
+.seo-provider>div{display:grid;gap:5px;min-width:0}
+.seo-provider small{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+.seo-status{display:inline-flex;align-items:center;justify-content:center;max-width:100%;width:fit-content;padding:6px 10px;border:1px solid currentColor;border-radius:999px;font-size:11px;font-weight:750;color:var(--muted);overflow-wrap:anywhere}
+.seo-status.good{color:var(--success)}
+.seo-status.bad,.seo-error{color:var(--danger)!important}
+.seo-editor-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.seo-editor-grid textarea{resize:vertical;min-height:160px;background:var(--surface);color:var(--ink);border-color:var(--line)}
+.seo-editor-grid small{color:var(--muted);font-size:12px}
+#seoSettingsForm{display:grid;gap:16px}
+.seo-checkbox{display:flex;align-items:center;gap:10px;font-size:14px}
+.seo-checkbox input{min-height:20px;height:20px;width:20px;flex:0 0 20px;accent-color:var(--accent)}
+.seo-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.seo-message:empty{display:none}
+.seo-message{font-size:13px}
+.seo-pending{align-content:start}
+@media(max-width:1024px){.seo-layout{grid-template-columns:minmax(0,1fr);gap:12px}.seo-tabs{display:flex;overflow-x:auto;max-width:100%;overscroll-behavior-inline:contain;scrollbar-width:thin}.seo-tab{flex:none;white-space:nowrap}.seo-section{padding:16px}}
+@media(max-width:600px){.seo-editor-grid{grid-template-columns:1fr}.seo-section{padding:12px}.seo-actions>button{flex:1 1 100%;min-width:0}.seo-provider{align-items:flex-start}.seo-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.seo-metric{padding:10px}.seo-metric strong{font-size:23px}}
+
+/* Round 04: searchable keyword catalog and editor */
+.seo-kw-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap}
+.seo-kw-head>div:first-child{min-width:0;flex:1 1 270px;display:grid;gap:7px}
+.seo-kw-filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));align-items:end;gap:10px}
+.seo-kw-filters .field{min-width:0}
+.seo-kw-filters input,.seo-kw-filters select,.seo-kw-edit-grid input,.seo-kw-edit-grid select{background:var(--surface-2);color:var(--ink);border-color:var(--line)}
+.seo-kw-toolbar{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.seo-kw-table-wrap{max-width:100%;overflow-x:auto;border:1px solid var(--line);border-radius:10px}
+.seo-kw-table{border-collapse:collapse;width:100%;min-width:1260px;font-size:13px;text-align:left}
+.seo-kw-table th,.seo-kw-table td{padding:10px;border-bottom:1px solid var(--line);vertical-align:top}
+.seo-kw-table th{color:var(--muted);background:var(--surface-2);font-weight:700}
+.seo-kw-table td{max-width:220px;overflow-wrap:anywhere}
+.seo-kw-table tr:last-child td{border-bottom:0}
+.seo-kw-table small{display:block;color:var(--muted);margin-top:5px;font-size:11px}
+.seo-kw-table input[type=checkbox]{width:20px;height:20px;min-height:20px;accent-color:var(--accent)}
+.seo-kw-table button{min-height:36px;font-size:12px}
+.seo-kw-dialog{width:min(720px,calc(100vw - 24px));max-height:calc(100dvh - 24px);margin:auto;padding:20px;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);color:var(--ink);overflow:auto}
+.seo-kw-dialog::backdrop{background:rgba(0,0,0,.62)}
+.seo-kw-dialog>header{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:16px}
+.seo-kw-dialog h2{margin:0;font-size:20px}
+.seo-kw-dialog form{display:grid;gap:14px}
+.seo-kw-edit-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.seo-kw-assign{border:1px solid var(--line);border-radius:12px;display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:12px;padding:12px;margin:0;min-width:0}
+.seo-kw-assign legend{font-weight:650;font-size:13px;color:var(--muted)}
+.seo-kw-dialog [data-kw-error]:empty{display:none}
+@media(max-width:600px){.seo-kw-edit-grid{grid-template-columns:1fr}.seo-kw-dialog{padding:12px}.seo-kw-assign{grid-template-columns:1fr 1fr}.seo-kw-head>div{flex:1 1 100%}}
+
+.seo-kw-table-wrap,#seoKwTable,.seo-kw-filters{min-width:0;width:100%;max-width:100%}.seo-kw-filters>*{min-width:0}.seo-kw-table-wrap{overflow-x:auto}.seo-section{grid-template-columns:minmax(0,1fr)}
+
+/* Round 05: native page editor */
+#seoContent>div{min-width:0}
+#seoPageMetadata,#seoPageMetaForm{display:grid;gap:14px;min-width:0;grid-template-columns:minmax(0,1fr)}
+#seoPageMetaForm .field{min-width:0}
+#seoPageMetaForm textarea,#seoPageMetaForm input,#seoPageMetaForm select{max-width:100%;min-width:0;box-sizing:border-box}
+.seo-page-social{display:grid;gap:12px;border:1px solid var(--line);border-radius:12px;padding:14px;min-width:0;margin:0}
+.seo-page-social legend{font-weight:700;color:var(--ink);font-size:14px}
+.seo-page-social p,.seo-page-social small,.seo-page-social li{overflow-wrap:anywhere}
+.seo-snippet{display:grid;gap:7px;padding:16px;border:1px solid var(--line);background:var(--surface-2);border-radius:12px;min-width:0;overflow-wrap:anywhere}
+.seo-snippet small,.seo-snippet span{color:var(--muted);font-size:12px}
+.seo-snippet strong{color:var(--accent);font-size:18px}
+.seo-snippet p{font-size:13px}
+.seo-page-history{min-width:0;overflow-wrap:anywhere}
+.seo-page-history pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:300px;overflow:auto;background:var(--surface-2);padding:10px;font-size:12px}
+@media(max-width:600px){.seo-page-social{padding:10px}.seo-snippet{padding:12px}}
+
+/* Round 06 provider reports: contained horizontal scrolling and accessible controls. */
+.seo-measure-table{width:100%;min-width:650px;border-collapse:collapse;font-size:13px;text-align:left}
+.seo-measure-table th,.seo-measure-table td{padding:10px;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere;max-width:320px}
+.seo-measure-table th{background:var(--surface-2);color:var(--muted)}
+#seoMeasureForm,#seoOAuthForm{min-width:0;max-width:100%}
+#seoOAuthForm{display:grid;gap:14px}
+#seoGoogleResourceResults,#seoMeasureResults{min-width:0;max-width:100%}
+#seoMeasureResults details,#seoGoogleResourceResults details{min-width:0;max-width:100%;overflow-wrap:anywhere}
+#seoMeasureResults summary{cursor:pointer;padding:8px 0}
+#seoInspectUrl{width:100%;min-width:0;max-width:100%;background:var(--surface-2);color:var(--ink)}
+
+/* Round 07 keyword research: measured values and responsive history */
+#seoResearchForm,#seoResearchConfig,#seoResearchCsv{display:grid;gap:12px;min-width:0}
+#seoResearchResults,#seoResearchTable{min-width:0;max-width:100%}
+#seoResearchHistory,#seoResearchForm select{width:100%;min-width:0;max-width:100%}
+.seo-research-table{min-width:920px}
+.seo-research-table td:first-child{width:40px}
+.seo-research-table input[type=checkbox]{width:20px;height:20px;min-height:20px;accent-color:var(--accent)}
+.seo-research-table small{display:block;color:var(--muted);margin-top:5px}
+.seo-research-monthly{min-width:210px}
+.seo-research-monthly summary{cursor:pointer;font-size:12px;line-height:1.5}
+.seo-research-monthly .seo-measure-table{min-width:0;font-size:11px}
+.seo-research-monthly .seo-measure-table td,.seo-research-monthly .seo-measure-table th{padding:5px}
+.seo-research-bars{display:grid;gap:6px;margin:12px 0}
+.seo-research-bar{display:grid;grid-template-columns:58px minmax(30px,1fr) 60px;align-items:center;gap:6px;font-size:11px}
+.seo-research-bar strong{text-align:right;overflow-wrap:anywhere}
+.seo-research-track{background:var(--surface-2);height:8px;overflow:hidden;border-radius:4px}
+.seo-research-track>div{height:100%;background:var(--accent);border-radius:4px}
+
+.seo-research-table{min-width:650px}
+.seo-research-detail-button{display:block;min-height:32px;margin-top:8px;font-size:12px}
+.seo-research-detail{min-width:0;max-width:100%;padding:14px;border:1px solid var(--line);border-radius:10px}
+.seo-research-detail[hidden]{display:none}
+.seo-research-detail .seo-research-monthly{min-width:0}
+.seo-research-detail .seo-research-bar{grid-template-columns:64px minmax(30px,1fr) minmax(58px,auto);font-size:13px}
+.seo-research-detail .seo-measure-table{min-width:0}
+
+/* Round 08 public competitor samples */
+#seoCompRegistryForm,#seoCompRunForm{display:grid;gap:12px;min-width:0}
+#seoCompSelected,#seoCompHistory,#seoCompResults{width:100%;max-width:100%;min-width:0}
+.seo-comp-keywords{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:8px;max-height:300px;overflow:auto;padding:8px;border:1px solid var(--line);border-radius:8px;min-width:0}
+.seo-comp-keywords .seo-checkbox{align-items:flex-start;min-width:0;padding:7px;overflow-wrap:anywhere}
+.seo-comp-keywords small{display:block;color:var(--muted);font-size:11px}
+.seo-comp-sites{display:grid;gap:14px;min-width:0}
+.seo-comp-sites>details,.seo-comp-page{min-width:0;max-width:100%;overflow-wrap:anywhere}
+.seo-comp-page{margin:8px 0;padding:8px;border:1px solid var(--line);border-radius:6px}
+.seo-comp-sites summary{cursor:pointer;line-height:1.5}
+#seoCompResults .seo-measure-table{min-width:650px}
+#seoCompResults .seo-measure-table td{max-width:260px;overflow-wrap:anywhere}
+
+#seoCompEvidenceForm{display:grid;gap:12px;margin:12px 0;min-width:0}
+#seoCompEvidenceHistory,#seoCompEvidenceResult{width:100%;min-width:0;max-width:100%}
+#seoCompEvidence summary{cursor:pointer}
+#seoCompEvidenceColumns{overflow-wrap:anywhere}
+#seoCompResults #seoCompTechnical .seo-measure-table{min-width:0;table-layout:fixed}
+#seoCompTechnical .seo-measure-table th:first-child{width:42%}
+@media(max-width:600px){
+ #seoCompResults #seoCompTechnical .seo-measure-table{font-size:11px}
+ #seoCompTechnical .seo-measure-table td,#seoCompTechnical .seo-measure-table th{padding:7px 5px;overflow-wrap:anywhere}
+}
+
+/* Round 09 audit progress, weighted score and verification workflow. */
+#seoAuditHistory,#seoAuditSummary,#seoAuditFindings,#seoAuditRows{min-width:0;max-width:100%}
+#seoAuditHistory{width:100%}
+.seo-audit-progress{height:9px;overflow:hidden;border-radius:6px;background:var(--surface-2);border:1px solid var(--line)}
+.seo-audit-progress>span{display:block;height:100%;background:var(--accent);border-radius:5px}
+.seo-audit-categories{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:10px;margin:12px 0}
+.seo-audit-category{min-width:0;border:1px solid var(--line);border-radius:9px;padding:12px;display:grid;gap:8px}
+.seo-audit-category>div:first-child{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.seo-audit-category small,.seo-audit-row small{color:var(--muted)}
+.seo-audit-list{display:grid;gap:8px;min-width:0}
+.seo-audit-row{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;border:1px solid var(--line);border-radius:9px;padding:12px;min-width:0}
+.seo-audit-row>div{flex:1;min-width:0;overflow-wrap:anywhere;display:grid;gap:5px}
+.seo-audit-row small{display:block;font-size:12px;overflow-wrap:anywhere}
+.seo-audit-row button{flex-shrink:0}
+.seo-audit-evidence{max-width:100%;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;background:var(--surface-2);padding:10px;border-radius:7px}
+.seo-audit-issue{border:1px solid var(--line);border-radius:9px;padding:14px;min-width:0;overflow-wrap:anywhere;margin-top:12px}
+#seoAuditIssueForm{display:grid;gap:10px;min-width:0}
+#seoAuditFindings [aria-pressed=true]{border-color:var(--accent)}
+@media(max-width:600px){.seo-audit-row{flex-wrap:wrap}.seo-audit-row>div{flex-basis:100%}}
+
+/* Round 10: performance and scheduler / alert management */
+#seoPerfForm,#seoPerfLatest,#seoPerfHistory,#seoAlertRows,#seoAlertDetail{min-width:0;max-width:100%}
+#seoPerfForm{display:grid;gap:12px}
+#seoPerfForm select{max-width:100%;min-width:0;width:100%}
+.seo-runtime-jobs{display:grid;gap:9px;min-width:0;margin:12px 0}
+.seo-runtime-job{border:1px solid var(--line);border-radius:9px;display:flex;justify-content:space-between;align-items:flex-start;gap:10px;padding:12px;min-width:0}
+.seo-runtime-job>div:first-child{min-width:0;flex:1;display:grid;gap:5px;overflow-wrap:anywhere}
+.seo-runtime-job small{font-size:12px;color:var(--muted)}
+.seo-runtime-job .seo-actions{margin:0;flex-shrink:0}
+@media(max-width:600px){.seo-runtime-job{flex-wrap:wrap}.seo-runtime-job>div:first-child{flex-basis:100%}}
+
+#seoPerfForm button:disabled,.seo-runtime-job button:disabled{opacity:.42;cursor:not-allowed;pointer-events:none}
+
+/* Round 11: management dashboard and immutable reports. */
+.seo-report-results{display:grid;gap:16px;min-width:0;max-width:100%}
+.seo-report-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));align-items:end;gap:12px;min-width:0}
+.seo-report-form .field{min-width:0}
+.seo-report-form input,.seo-report-form select{min-width:0;max-width:100%;width:100%}
+.seo-report-form button:disabled,.seo-report-results button:disabled{opacity:.42;cursor:not-allowed;pointer-events:none}
+.seo-report-charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(290px,100%),1fr));gap:12px;min-width:0}
+.seo-report-chart{display:grid;gap:8px;min-width:0;border:1px solid var(--line);border-radius:10px;padding:12px;background:var(--surface-2)}
+.seo-report-chart h3{margin:0;font-size:14px}
+.seo-report-chart svg{display:block;width:100%;height:auto;overflow:visible}
+.seo-report-chart svg text{font-size:15px;fill:var(--muted)}
+.seo-chart-grid{stroke:var(--line);stroke-width:1}
+.seo-chart-current{stroke:var(--accent)}
+.seo-chart-current-point{fill:var(--accent)}
+.seo-chart-previous{stroke:var(--muted);stroke-dasharray:6 4}
+.seo-chart-previous-point{fill:var(--muted)}
+.seo-chart-legend{display:flex;flex-wrap:wrap;gap:12px;font-size:11px;color:var(--muted)}
+.seo-chart-legend span:before{content:"";display:inline-block;width:14px;height:2px;vertical-align:middle;background:var(--accent);margin-right:5px}
+.seo-chart-legend .seo-chart-prior-label:before{background:var(--muted)}
+.seo-report-hash{overflow-wrap:anywhere;word-break:break-all}
+@media(max-width:600px){.seo-report-form{grid-template-columns:minmax(0,1fr)}.seo-report-form button{width:100%}.seo-report-chart{padding:10px}.seo-report-chart svg text{font-size:20px}}

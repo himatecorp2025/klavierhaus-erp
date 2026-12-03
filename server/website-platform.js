@@ -4,9 +4,12 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { inspectImageFile } = require("./upload-middleware");
+const { registerSeoCenter } = require("./seo-center");
+const {dynamicKey,pageEntries,allocateSlug,rememberEntityRoutes}=require("./seo-page-registry");
 
 const { SAMPLE_VERSION_KEY } = require("./sample-content");
-const { createIntegrationCipher, saveIntegrationProvider, getIntegrationProvider, testIntegrationProvider } = require("./system-integrations");
+const { createIntegrationCipher, saveIntegrationProvider, getIntegrationProvider, testIntegrationProvider, marketingGoogleAccessToken } = require("./system-integrations");
+const {providerJson}=require("./seo-measurements");
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const PROVIDERS = new Set(["GA4", "SEARCH_CONSOLE", "GOOGLE_OAUTH", "CLARITY"]);
@@ -51,7 +54,7 @@ function normalizeKeywordList(value, maxItems = 40) {
 function normalizeSeoSettings(value, includeDefaults = true) {
   const source = value && typeof value === "object" ? value : {};
   const base = includeDefaults ? DEFAULT_SEO_SETTINGS : { enabled: true, global_keywords_en: [], global_keywords_hu: [], page_keywords_en: {}, page_keywords_hu: {} };
-  const normalizePages = (input, fallback) => Object.fromEntries(SEO_PAGE_KEYS.map((key) => [key, normalizeKeywordList(input?.[key] ?? fallback?.[key] ?? [])]));
+  const normalizePages = (input, fallback) => Object.fromEntries([...new Set([...SEO_PAGE_KEYS,...Object.keys(input||{}).filter(dynamicKey),...Object.keys(fallback||{}).filter(dynamicKey)])].map((key) => [key, normalizeKeywordList(input?.[key] ?? fallback?.[key] ?? [])]));
   return {
     enabled: source.enabled !== false,
     global_keywords_en: normalizeKeywordList(source.global_keywords_en ?? base.global_keywords_en),
@@ -83,11 +86,7 @@ function absoluteAsset(value, erpBaseUrl) {
 
 function slugify(value){return clean(value,300).normalize("NFKD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-+|-+$/g,"")||"item";}
 function uniqueSlug(db, table, column, value, excludeId = "") {
-  const base = slugify(value);
-  let result = base;
-  let sequence = 2;
-  while (db.prepare(`SELECT 1 FROM ${table} WHERE ${column}=? AND id<>?`).get(result, excludeId)) result = `${base}-${sequence++}`;
-  return result;
+  return allocateSlug(db,table,column,slugify(value),excludeId);
 }
 
 function localizedArtist(row, language, baseUrl) {
@@ -130,9 +129,10 @@ function createCipher(secret) {
 function registerWebsitePlatformRoutes(options) {
   const {
     app, db, auth, permit, requireSuperadmin, audit, websiteImageUpload, websiteImageDir,
-    erpBaseUrl = "", websiteBaseUrl = "", transactionalEmail, env = process.env
+    erpBaseUrl = "", websiteBaseUrl = "", transactionalEmail, env = process.env, notifications, isSuspended
   } = options;
   const admin = permit("ADMIN");
+  const keywordStore = registerSeoCenter({ app, db, auth, permit, requireSuperadmin, audit, env, normalizeSeoSettings, websiteBaseUrl, notifications, isSuspended });
   const baseUrl = String(erpBaseUrl || "").replace(/\/$/, "");
   const publicWebsiteUrl = String(websiteBaseUrl || "").replace(/\/$/, "");
   const sampleAsset = (fileName) => `${publicWebsiteUrl}/assets/media/${fileName}`;
@@ -201,8 +201,11 @@ function registerWebsitePlatformRoutes(options) {
     if (!clean(body.name) || !clean(body.portrait_url)) return res.status(400).json({ error: "ARTIST_NAME_AND_IMAGE_REQUIRED" });
     const slugEn = before.name === body.name ? before.slug_en : uniqueSlug(db, "website_artists", "slug_en", body.name, before.id);
     const slugHu = before.name === body.name ? before.slug_hu : uniqueSlug(db, "website_artists", "slug_hu", body.name, before.id);
+    db.transaction(()=>{
     db.prepare(`UPDATE website_artists SET slug_en=?,slug_hu=?,name=?,role_en=?,role_hu=?,biography_en=?,biography_hu=?,portrait_url=?,portrait_alt_en=?,portrait_alt_hu=?,gallery_json=?,featured=?,published=?,sort_order=?,updated_by_user_id=?,updated_at=CURRENT_TIMESTAMP WHERE id=?`)
       .run(slugEn, slugHu, clean(body.name, 200), clean(body.role_en, 500), clean(body.role_hu, 500), clean(body.biography_en), clean(body.biography_hu), clean(body.portrait_url, 1000), clean(body.portrait_alt_en, 500), clean(body.portrait_alt_hu, 500), JSON.stringify(normalizeGallery(body.gallery ?? body.gallery_json)), flag(body.featured), flag(body.published, true), Number(body.sort_order || 0), req.user.id, before.id);
+    rememberEntityRoutes(db,"website_artists",before,{slug_en:slugEn,slug_hu:slugHu});
+    })();
     const after = db.prepare("SELECT * FROM website_artists WHERE id=?").get(before.id);
     audit(req, "UPDATE", "website_artists", before.id, before, after, 1, "Public artist updated");
     res.json(after);
@@ -211,7 +214,7 @@ function registerWebsitePlatformRoutes(options) {
   app.delete("/api/website-artists/:id", auth, admin, (req, res) => {
     const before = db.prepare("SELECT * FROM website_artists WHERE id=?").get(req.params.id);
     if (!before) return res.status(404).json({ error: "WEBSITE_ARTIST_NOT_FOUND" });
-    db.prepare("DELETE FROM website_artists WHERE id=?").run(before.id);
+    db.transaction(()=>{rememberEntityRoutes(db,"website_artists",before,{slug_en:"",slug_hu:""});db.prepare("DELETE FROM website_artists WHERE id=?").run(before.id);})();
     audit(req, "DELETE", "website_artists", before.id, before, null, 1, "Public artist deleted");
     res.json({ ok: true });
   });
@@ -352,7 +355,10 @@ function registerWebsitePlatformRoutes(options) {
   app.get("/api/public/website-seo", (_req, res) => {
     const row = db.prepare("SELECT setting_value,updated_at FROM app_settings WHERE setting_key='website_seo_settings'").get();
     res.setHeader("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
-    res.json({ ...normalizeSeoSettings(parseJson(row?.setting_value, {})), updated_at: row?.updated_at || null });
+    const value=normalizeSeoSettings(parseJson(row?.setting_value, {}));
+    const published=new Set(pageEntries(db).map(page=>page.keyword_key));
+    for(const lang of ["en","hu"])value["page_keywords_"+lang]=Object.fromEntries(Object.entries(value["page_keywords_"+lang]).filter(([key])=>published.has(key)));
+    res.json({ ...value, updated_at: row?.updated_at || null });
   });
 
   app.get("/api/marketing/overview", auth, admin, (_req, res) => {
@@ -370,11 +376,19 @@ function registerWebsitePlatformRoutes(options) {
 
   app.put("/api/marketing/seo", auth, admin, (req, res) => {
     const beforeRow = db.prepare("SELECT setting_value FROM app_settings WHERE setting_key='website_seo_settings'").get();
+    const prior=normalizeSeoSettings(parseJson(beforeRow?.setting_value,{}));
     const next = normalizeSeoSettings(req.body || {}, false);
-    db.prepare(`INSERT INTO app_settings(setting_key,setting_value,updated_by,updated_at)
-      VALUES(?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value,
-      updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP`)
-      .run("website_seo_settings", JSON.stringify(next), req.user.name || req.user.id || "SUPERADMIN");
+    const known=new Set(pageEntries(db,{includeHidden:true}).map(page=>page.keyword_key));
+    for(const lang of ["en","hu"]){const name="page_keywords_"+lang;for(const [key,value] of Object.entries(prior[name]))if(dynamicKey(key)&&!Object.hasOwn(next[name],key))next[name][key]=value;
+      if(Object.keys(next[name]).some(key=>dynamicKey(key)&&!known.has(key)&&!Object.hasOwn(prior[name],key)))return res.status(400).json({error:"SEO_INVALID_ASSIGNMENTS"});
+    }
+    db.transaction(()=>{
+      db.prepare(`INSERT INTO app_settings(setting_key,setting_value,updated_by,updated_at)
+        VALUES(?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value,
+        updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP`)
+        .run("website_seo_settings", JSON.stringify(next), req.user.name || req.user.id || "SUPERADMIN");
+      keywordStore.sync();
+    })();
     audit(req, "UPDATE", "marketing_seo", "website", parseJson(beforeRow?.setting_value, {}), next, 1, "Website SEO keywords and page targeting updated");
     const saved = db.prepare("SELECT setting_value,updated_at,updated_by FROM app_settings WHERE setting_key='website_seo_settings'").get();
     res.json({ ...normalizeSeoSettings(parseJson(saved?.setting_value, {}), false), updated_at: saved?.updated_at || null, updated_by: saved?.updated_by || null });
@@ -444,7 +458,11 @@ function registerWebsitePlatformRoutes(options) {
       try { saveIntegrationProvider(db, provider, req.body || {}, req.user, env); return res.json(getIntegrationProvider(db, provider, env)); }
       catch (error) { return res.status(error.status || 400).json({ error: error.message }); }
     }
-    const config = req.body?.config && typeof req.body.config === "object" ? req.body.config : {};
+    const config = {client_id:clean(req.body?.config?.client_id,300)};
+    if(!/\.apps\.googleusercontent\.com$/.test(config.client_id))return res.status(400).json({error:"GOOGLE_OAUTH_CLIENT_ID_INVALID"});
+    const prior=db.prepare("SELECT public_config_json,encrypted_secret,status FROM website_integration_settings WHERE provider=?").get(provider);
+    if(!req.body?.secret&&(!prior?.encrypted_secret||parseJson(prior.public_config_json).client_id!==config.client_id))return res.status(400).json({error:"GOOGLE_OAUTH_CLIENT_SECRET_REQUIRED"});
+    if(!req.body?.secret&&prior?.status==="CONNECTED")return res.json({provider,status:prior.status,config,has_secret:true});
     if (req.body?.secret && !cipher.ready()) return res.status(503).json({ error: "SYSTEM_INTEGRATION_ENCRYPTION_KEY_REQUIRED" });
     const secret = clean(req.body?.secret, 10000);
     db.prepare(`INSERT INTO website_integration_settings(provider,status,public_config_json,encrypted_secret,updated_by_user_id,updated_at)
@@ -471,23 +489,24 @@ function registerWebsitePlatformRoutes(options) {
     const row = db.prepare("SELECT * FROM website_integration_settings WHERE provider='GOOGLE_OAUTH'").get();
     const config = parseJson(row?.public_config_json);
     if (!row || !/\.apps\.googleusercontent\.com$/.test(clean(config.client_id)) || !row.encrypted_secret) return res.status(400).json({ error: "GOOGLE_OAUTH_NOT_CONFIGURED" });
+    if(!cipher.ready())return res.status(503).json({error:"SYSTEM_INTEGRATION_ENCRYPTION_KEY_REQUIRED"});
     const rawState = crypto.randomBytes(32).toString("base64url");
     const stateHash = crypto.createHash("sha256").update(rawState).digest("hex");
     const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
-    db.prepare("DELETE FROM website_integration_oauth_states WHERE expires_at<=CURRENT_TIMESTAMP").run();
+    db.prepare("DELETE FROM website_integration_oauth_states WHERE datetime(expires_at)<=CURRENT_TIMESTAMP").run();
     db.prepare("INSERT INTO website_integration_oauth_states(state_hash,provider,user_id,expires_at) VALUES(?,'GOOGLE',?,?)").run(stateHash, req.user.id, expiresAt);
     const redirectUri = `${baseUrl}/api/marketing/google/callback`;
     const query = new URLSearchParams({
       client_id: clean(config.client_id), redirect_uri: redirectUri, response_type: "code", access_type: "offline", prompt: "consent",
       include_granted_scopes: "true", state: rawState,
-      scope: "openid email https://www.googleapis.com/auth/webmasters.readonly https://www.googleapis.com/auth/analytics.readonly"
+      scope: "openid email "+(req.body?.sitemap_write===true?"https://www.googleapis.com/auth/webmasters":"https://www.googleapis.com/auth/webmasters.readonly")+" https://www.googleapis.com/auth/analytics.readonly"+(req.body?.keyword_planning===true?" https://www.googleapis.com/auth/adwords":"")
     });
     res.json({ authorization_url: `https://accounts.google.com/o/oauth2/v2/auth?${query.toString()}`, redirect_uri: redirectUri, expires_at: expiresAt });
   });
 
   app.get("/api/marketing/google/callback", async (req, res) => {
     const stateHash = crypto.createHash("sha256").update(clean(req.query.state, 500)).digest("hex");
-    const state = db.prepare("SELECT * FROM website_integration_oauth_states WHERE state_hash=? AND expires_at>CURRENT_TIMESTAMP").get(stateHash);
+    const state = db.prepare("SELECT * FROM website_integration_oauth_states WHERE state_hash=? AND datetime(expires_at)>CURRENT_TIMESTAMP").get(stateHash);
     if (!state || !clean(req.query.code, 3000)) return res.status(400).send("Google OAuth state expired or invalid.");
     db.prepare("DELETE FROM website_integration_oauth_states WHERE state_hash=?").run(stateHash);
     const row = db.prepare("SELECT * FROM website_integration_settings WHERE provider='GOOGLE_OAUTH'").get();
@@ -497,48 +516,44 @@ function registerWebsitePlatformRoutes(options) {
     const prior = parseJson(storedSecret, null);
     const clientSecret = typeof prior === "object" && prior?.client_secret ? prior.client_secret : storedSecret;
     try {
-      const tokenResponse = await fetch("https://oauth2.googleapis.com/token", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ code: clean(req.query.code, 3000), client_id: clean(config.client_id), client_secret: clientSecret, redirect_uri: `${baseUrl}/api/marketing/google/callback`, grant_type: "authorization_code" }) });
+      const tokenResponse = await fetch("https://oauth2.googleapis.com/token", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ code: clean(req.query.code, 3000), client_id: clean(config.client_id), client_secret: clientSecret, redirect_uri: `${baseUrl}/api/marketing/google/callback`, grant_type: "authorization_code" }),redirect:"error",signal:AbortSignal.timeout(20000) });
       const tokens = await tokenResponse.json();
       if (!tokenResponse.ok || !tokens.access_token) throw new Error(clean(tokens.error_description || tokens.error || "GOOGLE_TOKEN_EXCHANGE_FAILED", 500));
+      if(!tokens.refresh_token&&prior?.tokens?.refresh_token)tokens.refresh_token=prior.tokens.refresh_token;
       tokens.expires_at = Date.now() + Number(tokens.expires_in || 3600) * 1000;
       db.prepare("UPDATE website_integration_settings SET status='CONNECTED',encrypted_secret=?,last_tested_at=CURRENT_TIMESTAMP,last_error=NULL,updated_at=CURRENT_TIMESTAMP WHERE provider='GOOGLE_OAUTH'")
         .run(cipher.encrypt(JSON.stringify({ client_secret: clientSecret, tokens })));
-      res.redirect(`${baseUrl}/?marketing=google-connected`);
+      res.redirect(`${baseUrl}/#seo`);
     } catch (error) {
-      db.prepare("UPDATE website_integration_settings SET status='ERROR',last_error=?,updated_at=CURRENT_TIMESTAMP WHERE provider='GOOGLE_OAUTH'").run(clean(error.message, 500));
+      db.prepare("UPDATE website_integration_settings SET status='ERROR',last_error=?,updated_at=CURRENT_TIMESTAMP WHERE provider='GOOGLE_OAUTH'").run("GOOGLE_OAUTH_TOKEN_EXCHANGE_FAILED");
       res.status(502).send("Google OAuth token exchange failed.");
     }
   });
 
-  async function googleAccessToken() {
-    const row = db.prepare("SELECT * FROM website_integration_settings WHERE provider='GOOGLE_OAUTH'").get();
-    if (!row?.encrypted_secret || row.status !== "CONNECTED") throw new Error("GOOGLE_OAUTH_NOT_CONNECTED");
-    const value = parseJson(cipher.decrypt(row.encrypted_secret), null);
-    if (!value?.tokens?.access_token) throw new Error("GOOGLE_OAUTH_NOT_CONNECTED");
-    if (Number(value.tokens.expires_at || 0) > Date.now() + 60000) return value.tokens.access_token;
-    if (!value.tokens.refresh_token) throw new Error("GOOGLE_OAUTH_REFRESH_TOKEN_MISSING");
-    const config = parseJson(row.public_config_json);
-    const response = await fetch("https://oauth2.googleapis.com/token", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ client_id: clean(config.client_id), client_secret: value.client_secret, refresh_token: value.tokens.refresh_token, grant_type: "refresh_token" }) });
-    const refreshed = await response.json();
-    if (!response.ok || !refreshed.access_token) throw new Error("GOOGLE_OAUTH_REFRESH_FAILED");
-    value.tokens = { ...value.tokens, ...refreshed, expires_at: Date.now() + Number(refreshed.expires_in || 3600) * 1000 };
-    db.prepare("UPDATE website_integration_settings SET encrypted_secret=?,last_error=NULL,updated_at=CURRENT_TIMESTAMP WHERE provider='GOOGLE_OAUTH'").run(cipher.encrypt(JSON.stringify(value)));
-    return value.tokens.access_token;
-  }
-
-  app.get("/api/marketing/google/resources", auth, admin, async (_req, res) => {
+  app.get("/api/marketing/google/resources", auth, admin, async (req, res) => {
+    res.setHeader("Cache-Control","no-store");
+    if(rateLimited("google-resources:"+req.user.id,5,60000))return res.status(429).json({error:"SEO_LOCAL_QUOTA"});
     try {
-      const accessToken = await googleAccessToken();
-      const headers = { Authorization: `Bearer ${accessToken}` };
-      const [sitesResponse, accountsResponse] = await Promise.all([
-        fetch("https://www.googleapis.com/webmasters/v3/sites", { headers }),
-        fetch("https://analyticsadmin.googleapis.com/v1beta/accountSummaries", { headers })
-      ]);
-      const sites = sitesResponse.ok ? await sitesResponse.json() : { siteEntry: [] };
-      const accounts = accountsResponse.ok ? await accountsResponse.json() : { accountSummaries: [] };
+      const token=await marketingGoogleAccessToken(db,env);
+      const sites=await providerJson(fetch,"https://www.googleapis.com/webmasters/v3/sites",token);
+      if(!sites||typeof sites!=="object"||Array.isArray(sites)||sites.siteEntry!==undefined&&!Array.isArray(sites.siteEntry))throw new Error("SEO_PROVIDER_INVALID_RESPONSE");
+      const accounts=[];let pageToken="";
+      for(let page=0;page<20;page++){
+        const query=new URLSearchParams({pageSize:"200",...(pageToken?{pageToken}:{})});
+        const data=await providerJson(fetch,"https://analyticsadmin.googleapis.com/v1beta/accountSummaries?"+query,token);
+        if(!data||typeof data!=="object"||Array.isArray(data)||data.accountSummaries!==undefined&&!Array.isArray(data.accountSummaries))throw new Error("SEO_PROVIDER_INVALID_RESPONSE");
+        accounts.push(...(data.accountSummaries||[]));
+        pageToken=data.nextPageToken||"";
+        if(!pageToken)break;
+      }
+      if(pageToken)throw new Error("SEO_RESOURCE_PAGE_LIMIT");
       db.prepare("UPDATE website_integration_settings SET last_sync_at=CURRENT_TIMESTAMP,last_error=NULL WHERE provider='GOOGLE_OAUTH'").run();
-      res.json({ search_console_sites: sites.siteEntry || [], analytics_accounts: accounts.accountSummaries || [], live_data: true });
-    } catch (error) { res.status(502).json({ error: clean(error.message || "GOOGLE_RESOURCE_SYNC_FAILED", 120) }); }
+      res.json({search_console_sites:sites.siteEntry||[],analytics_accounts:accounts,live_data:true});
+    }catch(error){
+      const code=/^(?:SEO_|GOOGLE_OAUTH_)[A-Z0-9_]+$/.test(error.message||"")?error.message:"GOOGLE_RESOURCE_SYNC_FAILED";
+      db.prepare("UPDATE website_integration_settings SET last_error=? WHERE provider='GOOGLE_OAUTH'").run(code);
+      res.status(error.status===429?429:502).json({error:code});
+    }
   });
   app.delete("/api/marketing/integrations/:provider", auth, requireSuperadmin, (req, res) => {
     const provider = clean(req.params.provider, 40).toUpperCase();
@@ -589,6 +604,7 @@ function registerWebsitePlatformRoutes(options) {
     })();
     res.json({ ok: true, removed });
   });
+  return {seoRuntime:keywordStore.runtime};
 }
 
 module.exports = { registerWebsitePlatformRoutes, localizedArtist, createCipher };

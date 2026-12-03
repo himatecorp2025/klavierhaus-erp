@@ -40,7 +40,7 @@ test("CMS exposes clear page hierarchy, Our page, unified legal content and Chat
   assert.match(publicJs,/settings\.chat_logo_url/);
   assert.match(publicRenderer,/data-chat-logo/);
   assert.match(publicRenderer,/legal-document/);
-  assert.match(publicRenderer,/res\.redirect\(308,"\/our"\)/);
+  assert.match(publicRenderer,/res\.redirect\(308,getRoute\("our","en"\)/);
   assert.doesNotMatch(publicRenderer,/ticket-terms|jegyvasarlasi-feltetelek|privacy#terms-and-conditions/);
 });
 
@@ -81,7 +81,7 @@ test("public website SEO and image ALT metadata are server rendered",()=>{
   assert.match(publicRenderer,/Sitemap:/);
   assert.match(publicRenderer,/sitemap\.xml/);
 
-  assert.match(publicRenderer,/const seoKey=key==="our"\?"story":key/);
+  assert.match(publicRenderer,/pageMap\[k==="our"\?"story":k\]/);
   assert.match(css,/\.legal-document/);
   assert.match(css,/white-space:pre-wrap/);
 });

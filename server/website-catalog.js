@@ -82,14 +82,7 @@ function pianoPricing(body) {
 function slugify(value){return cleanText(value,300).normalize("NFKD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-+|-+$/g,"")||"item";}
 
 function uniqueSlug(db, table, column, title, excludeId = "") {
-  const base = slugify(title);
-  let candidate = base;
-  let sequence = 2;
-  while (db.prepare(`SELECT 1 FROM ${table} WHERE ${column}=? AND id<>? LIMIT 1`).get(candidate, excludeId)) {
-    candidate = `${base}-${sequence}`;
-    sequence += 1;
-  }
-  return candidate;
+  return require("./seo-page-registry").allocateSlug(db,table,column,slugify(title),excludeId);
 }
 
 function registerWebsiteCatalogRoutes({ app, db, auth, permit, audit, erpBaseUrl = "" }) {
@@ -331,6 +324,7 @@ function registerWebsiteCatalogRoutes({ app, db, auth, permit, audit, erpBaseUrl
       if (required.some((field) => !cleanText(body[field]))) return res.status(400).json({ error: `${prefix}_REQUIRED_FIELDS` });
       const slugEn = body.title_en === before.title_en ? before.slug_en : uniqueSlug(db, table, "slug_en", body.title_en, before.id);
       const slugHu = body.title_hu === before.title_hu ? before.slug_hu : uniqueSlug(db, table, "slug_hu", body.title_hu, before.id);
+      const outcome=db.transaction(()=>{
       if (table === "website_showroom_pianos") {
         const status = cleanText(body.availability_status || "AVAILABLE", 30).toUpperCase();
         if (!statuses.has(status)) return res.status(400).json({ error: "INVALID_SHOWROOM_STATUS" });
@@ -349,6 +343,9 @@ function registerWebsiteCatalogRoutes({ app, db, auth, permit, audit, erpBaseUrl
         db.prepare(`UPDATE website_services SET slug_en=?,slug_hu=?,title_en=?,title_hu=?,summary_en=?,summary_hu=?,description_en=?,description_hu=?,image_url=?,image_alt_en=?,image_alt_hu=?,visible=?,featured=?,sort_order=?,updated_by_user_id=?,updated_at=CURRENT_TIMESTAMP WHERE id=?`)
           .run(slugEn, slugHu, cleanText(body.title_en, 300), cleanText(body.title_hu, 300), cleanText(body.summary_en, 2000), cleanText(body.summary_hu, 2000), cleanText(body.description_en), cleanText(body.description_hu), cleanText(body.image_url, 1000), cleanText(body.image_alt_en, 500), cleanText(body.image_alt_hu, 500), bool(body.visible, true), bool(body.featured), Number(body.sort_order || 0), req.user.id, before.id);
       }
+      require("./seo-page-registry").rememberEntityRoutes(db,table,before,{slug_en:slugEn,slug_hu:slugHu});
+      })();
+      if(res.headersSent)return;
       const after = db.prepare(`SELECT * FROM ${table} WHERE id=?`).get(before.id);
       if(table==="website_showroom_pianos")seedBrands(db);
       audit(req, "UPDATE", route, before.id, before, after, 1, `${route} record updated`);
@@ -357,7 +354,10 @@ function registerWebsiteCatalogRoutes({ app, db, auth, permit, audit, erpBaseUrl
     app.delete(`/api/${route}/:id`, auth, admin, (req, res) => {
       const before = db.prepare(`SELECT * FROM ${table} WHERE id=?`).get(req.params.id);
       if (!before) return res.status(404).json({ error: notFound });
-      db.prepare(`DELETE FROM ${table} WHERE id=?`).run(before.id);
+      db.transaction(()=>{
+        require("./seo-page-registry").rememberEntityRoutes(db,table,before,{slug_en:"",slug_hu:""});
+        db.prepare(`DELETE FROM ${table} WHERE id=?`).run(before.id);
+      })();
       audit(req, "DELETE", route, before.id, before, null, 1, `${route} record deleted; ERP client pianos were not touched`);
       res.json({ ok: true });
     });

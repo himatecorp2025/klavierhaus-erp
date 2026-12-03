@@ -46,8 +46,19 @@ try {
     function Invoke-GateStep([string]$Label, [string]$Command, [string[]]$CommandArgs) {
         $logPath = Join-Path $EvidenceDirectory ($Label + '.log')
         Write-Output "[LOCAL-CI] $Label"
-        & $Command @CommandArgs *> $logPath
-        $stepExitCode = $LASTEXITCODE
+        # Windows PowerShell 5.1 converts native stderr into ErrorRecords.
+        # npm warnings are not command failures: retain them in the log and
+        # evaluate the actual native exit code. Restore strict shell handling
+        # before performing evidence and git checks.
+        $previousErrorPreference = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            $global:LASTEXITCODE = -1
+            & $Command @CommandArgs *> $logPath
+            $stepExitCode = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $previousErrorPreference
+        }
         $results.Add([ordered]@{
             step = $Label
             command = $Command

@@ -67,6 +67,7 @@ function v6MobileMenuIconSvg(kind){
     finance:'<circle cx="12" cy="12" r="8.5"/><path d="M15 8.5h-4a2 2 0 0 0 0 4h2a2 2 0 0 1 0 4H9M12 6v12"/>',
     documents:'<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h5M9 12h6M9 16h6"/>',
     cms:'<path d="M12 3a9 9 0 1 0 0 18h1.2a1.8 1.8 0 0 0 0-3.6h-.8a1.8 1.8 0 0 1 0-3.6H15a6 6 0 0 0 6-6c0-2.7-3.6-4.8-9-4.8Z"/><circle cx="7.5" cy="9" r=".8"/><circle cx="10" cy="6.5" r=".8"/><circle cx="14" cy="6.5" r=".8"/><circle cx="17" cy="9" r=".8"/>',
+    seo:'<circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5M7 12l2-2 2 1 3-4"/>',
     profile:'<circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/>',
     settings:'<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-2.83 2.83-.06-.06a1.7 1.7 0 0 0-1.88-.34 1.7 1.7 0 0 0-1.03 1.56V21h-4v-.08A1.7 1.7 0 0 0 8.97 19.4a1.7 1.7 0 0 0-1.88.34l-.06.06-2.83-2.83.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.52-1.03H3v-4h.08A1.7 1.7 0 0 0 4.6 8.97a1.7 1.7 0 0 0-.34-1.88l-.06-.06L7.03 4.2l.06.06a1.7 1.7 0 0 0 1.88.34A1.7 1.7 0 0 0 10 3.08V3h4v.08a1.7 1.7 0 0 0 1.03 1.52 1.7 1.7 0 0 0 1.88-.34l.06-.06 2.83 2.83-.06.06a1.7 1.7 0 0 0-.34 1.88 1.7 1.7 0 0 0 1.52 1.03H21v4h-.08A1.7 1.7 0 0 0 19.4 15Z"/>'
   };
@@ -81,6 +82,7 @@ function v6OpenMore(){
     <button class="mobile-more-card" type="button" data-nav="finance">${v6MobileMenuIconSvg("finance")}<strong>${tr("Finance","Pénzügy")}</strong></button>
     <button class="mobile-more-card" type="button" data-nav="documents">${v6MobileMenuIconSvg("documents")}<strong>${tr("Documents","Dokumentumok")}</strong></button>
     <button class="mobile-more-card" type="button" data-nav="cms">${v6MobileMenuIconSvg("cms")}<strong>${tr("Website CMS","Weboldal CMS")}</strong></button>
+    ${seoCanAccess()?`<button class="mobile-more-card" type="button" data-nav="seo">${v6MobileMenuIconSvg("seo")}<strong>${tr("SEO Center","SEO központ")}</strong></button>`:""}
     <button class="mobile-more-card" type="button" data-nav="profile">${v6MobileMenuIconSvg("profile")}<strong>${tr("Profile","Profil")}</strong></button>
     <button class="mobile-more-card" type="button" data-nav="settings">${v6MobileMenuIconSvg("settings")}<strong>${tr("Settings","Beállítások")}</strong></button>
     ${admin?`<button class="mobile-more-card" type="button" data-nav="system_integrations">${v6MobileMenuIconSvg("settings")}<strong>${tr("System Activation & Integrations","Rendszeraktiválás és integrációk")}</strong></button>`:""}`;
@@ -1084,7 +1086,7 @@ const V6_SYSTEM_INTEGRATION_NAMES={
 function v6IntegrationConfigFields(row,payload){
   const c=row.config||{},disabled=!payload.enabled||!row.enabled||!payload.can_edit?"disabled":"";
   if(row.provider==="GOOGLE_CALENDAR")return `<label class="field"><span>${tr("Calendar ID","Naptár-azonosító")}</span><input value="${esc(c.calendar_id||"")}" disabled></label><label class="field"><span>${tr("Central email","Központi e-mail")}</span><input value="${esc(c.central_email||"")}" disabled></label>`;
-  if(row.provider==="GA4")return `<label class="field full"><span>Measurement ID</span><input data-integration-config="measurement_id" ${disabled} value="${esc(c.measurement_id||"")}" placeholder="G-XXXXXXXX"></label>`;
+  if(row.provider==="GA4")return `<label class="field"><span>Measurement ID</span><input data-integration-config="measurement_id" ${disabled} value="${esc(c.measurement_id||"")}" placeholder="G-XXXXXXXX"></label><label class="field"><span>GA4 Property ID</span><input data-integration-config="property_id" inputmode="numeric" ${disabled} value="${esc(c.property_id||"")}" placeholder="123456789"></label>`;
   if(row.provider==="CLARITY")return `<label class="field full"><span>Project ID</span><input data-integration-config="project_id" ${disabled} value="${esc(c.project_id||"")}"></label>`;
   if(row.provider==="SEARCH_CONSOLE")return `<label class="field full"><span>${tr("Property URL","Tulajdon URL")}</span><input data-integration-config="property_url" ${disabled} value="${esc(c.property_url||"")}" placeholder="sc-domain:example.com"></label>`;
   if(row.provider==="RESEND")return `<label class="field"><span>From</span><input data-integration-config="from_email" ${disabled} value="${esc(c.from_email||"")}"></label><label class="field"><span>Reply-to</span><input data-integration-config="reply_to" ${disabled} value="${esc(c.reply_to||"")}"></label>`;
@@ -1094,6 +1096,7 @@ function v6IntegrationConfigFields(row,payload){
 function v6IntegrationSecretFields(row,payload){
   const disabled=!payload.enabled||!row.enabled||!payload.can_edit?"disabled":"";
   if(row.provider==="GA4")return `<label class="field full"><span>API secret</span><input type="password" autocomplete="new-password" data-integration-secret="api_secret" ${disabled} placeholder="${esc(row.secret_hint||"")}"></label>`;
+  if(row.provider==="CLARITY")return `<label class="field full"><span>Clarity Data Export token</span><input type="password" autocomplete="new-password" data-integration-secret="export_token" ${disabled} placeholder="${esc(row.secret_hint||"")}"></label>`;
   if(row.provider==="RESEND")return `<label class="field full"><span>API key</span><input type="password" autocomplete="new-password" data-integration-secret="api_key" ${disabled} placeholder="${esc(row.secret_hint||"")}"></label>`;
   if(row.provider==="STRIPE")return `<label class="field"><span>Secret key</span><input type="password" autocomplete="new-password" data-integration-secret="secret_key" ${disabled} placeholder="${esc(row.secret_hint||"sk_test_••••")}"></label><label class="field"><span>Webhook secret</span><input type="password" autocomplete="new-password" data-integration-secret="webhook_secret" ${disabled} placeholder="whsec_••••"></label>`;
   return "";

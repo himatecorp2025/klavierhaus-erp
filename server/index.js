@@ -38,6 +38,7 @@ const { registerWebsiteBackupResetRoutes } = require("./website-backup-reset");
 const { registerWebsiteConversationRoutes } = require("./website-conversations");
 const { registerNotificationCenterRoutes } = require("./notification-center");
 const { createAutomationOutbox } = require("./automation-outbox");
+const { createBackgroundTask } = require("./background-task");
 const { createWorkshopPayments } = require("./workshop-payments");
 const { createCustomerAutomation } = require("./customer-automation");
 const { createInventoryService,registerInventoryRoutes } = require("./inventory");
@@ -49,6 +50,13 @@ const { hydrateRuntimeSecrets, registerSystemIntegrationRoutes } = require("./sy
 
 const app = express();
 app.set("trust proxy", 1);
+// The ERP is not a public search destination; published website media remains crawlable.
+app.use((req,res,next)=>{
+  const websiteImage = /^\/uploads\/website\/[a-z0-9._-]+\.(?:png|jpe?g|webp|gif|avif|svg)$/i.test(req.path);
+  if(!websiteImage) res.setHeader("X-Robots-Tag","noindex, nofollow, noarchive");
+  next();
+});
+app.get("/robots.txt",(_req,res)=>res.type("text/plain").send("User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /uploads/\nAllow: /uploads/website/\n"));
 
 const PORT = Number(process.env.PORT || 3030);
 const JWT_SECRET = String(process.env.JWT_SECRET || "");
@@ -313,7 +321,7 @@ app.use("/uploads",express.static(UPLOAD_DIR,{
 }));
 app.use(express.static(PUBLIC_DIR,{
   etag:true,lastModified:true,maxAge:"5m",
-  setHeaders(res,filePath){if(/(?:index\.html|service-worker\.js|app\.js|styles\.css|v6\.js)$/i.test(filePath))res.setHeader("Cache-Control","no-cache");}
+  setHeaders(res,filePath){if(/(?:index\.html|service-worker\.js|app\.js|styles\.css|v6\.js|seo-center\.(?:js|css)|seo-keywords\.js|seo-pages\.js|seo-measurements\.js|seo-research\.js|seo-competitors\.js|seo-audit\.js|seo-runtime\.js|seo-reporting\.js)$/i.test(filePath))res.setHeader("Cache-Control","no-cache");}
 }));
 
 const LOGIN_WINDOW_MS=15*60*1000;
@@ -563,12 +571,8 @@ workshopPayments=createWorkshopPayments({
 });
 workshopPayments.registerPublicRoutes(app);
 const customerAutomation=createCustomerAutomation({db,transactionalEmail,automationOutbox});
-const customerAutomationTimer=setInterval(()=>{try{customerAutomation.sweep();}catch(error){console.warn("[CUSTOMER-AUTOMATION]",error.message);}},30*60*1000);
-customerAutomationTimer.unref?.();
-setTimeout(()=>{try{customerAutomation.sweep();}catch(error){console.warn("[CUSTOMER-AUTOMATION]",error.message);}},2000).unref?.();
-const automationTimer=setInterval(()=>{void automationOutbox.processDue(20).catch(error=>console.warn("[AUTOMATION-OUTBOX]",error.message));},60000);
-automationTimer.unref?.();
-setTimeout(()=>{void automationOutbox.processDue(20).catch(error=>console.warn("[AUTOMATION-OUTBOX]",error.message));},1000).unref?.();
+const customerAutomationTask=createBackgroundTask({name:"CUSTOMER-AUTOMATION",run:()=>customerAutomation.sweep(),intervalMs:30*60*1000,initialDelayMs:2000,isAvailable:()=>db.open});
+const automationTask=createBackgroundTask({name:"AUTOMATION-OUTBOX",run:()=>automationOutbox.processDue(20),intervalMs:60000,initialDelayMs:1000,isAvailable:()=>db.open});
 app.use("/api/public/website-contact-leads",(req,res,next)=>{
   if(req.method!=="POST")return next();
   const originalJson=res.json.bind(res);
@@ -614,13 +618,13 @@ registerWebsiteContentRoutes({
 registerWebsitePresentationRoutes({app,db,auth,permit,audit});
 registerPianoBrandRoutes({app,db,auth,permit,audit,erpBaseUrl:process.env.APP_BASE_URL||"https://klavierhaus-erp.onrender.com"});
 registerWebsiteCatalogRoutes({app,db,auth,permit,audit,erpBaseUrl:process.env.APP_BASE_URL||"https://klavierhaus-erp.onrender.com"});
-registerWebsitePlatformRoutes({
+const websitePlatform=registerWebsitePlatformRoutes({
   app,db,auth,permit,requireSuperadmin,audit,websiteImageUpload,websiteImageDir:WEBSITE_IMAGE_DIR,
   erpBaseUrl:process.env.APP_BASE_URL||"https://klavierhaus-erp.onrender.com",
   websiteBaseUrl:process.env.WEBSITE_BASE_URL||"https://klavierhaus-home.onrender.com",
-  transactionalEmail,env:process.env,notifications:notificationCenter
+  transactionalEmail,env:process.env,notifications:notificationCenter,isSuspended:()=>serviceSuspension.isSuspended()
 });
-registerWebsiteConversationRoutes({
+const conversationRuntime=registerWebsiteConversationRoutes({
   app,db,auth,permit,customerConversationUpload,uploadDir:UPLOAD_DIR,notifications:notificationCenter,transactionalEmail,
   websiteBaseUrl:process.env.WEBSITE_BASE_URL||"https://klavierhaus-home.onrender.com",env:process.env
 });
@@ -632,9 +636,25 @@ app.use((err,req,res,next)=>{
   res.status(500).json({error:"INTERNAL_SERVER_ERROR"});
 });
 
+const backgroundTasks=[customerAutomationTask,automationTask,conversationRuntime.inactivityTask];
+const runtimeListeners=new Set();
+function stopBackgroundTasks(){
+  websitePlatform.seoRuntime.scheduler.stop();
+  return Promise.all(backgroundTasks.map(task=>task.stop())).then(()=>undefined);
+}
 function startServer(port=PORT){
-  return app.listen(port,()=>console.log(`Klavierhaus ERP six-module compliance build listening on :${port}`));
+  const server=app.listen(port,()=>{
+    runtimeListeners.add(server);
+    console.log(`Klavierhaus ERP six-module compliance build listening on :${server.address().port}`);
+    for(const task of backgroundTasks)task.start();
+    websitePlatform.seoRuntime.scheduler.start();
+  });
+  server.once("close",()=>{
+    runtimeListeners.delete(server);
+    if(!runtimeListeners.size)void stopBackgroundTasks();
+  });
+  return server;
 }
 if(require.main===module)startServer();
 
-module.exports={app,db,startServer};
+module.exports={app,db,startServer,stopBackgroundTasks,backgroundStatus:()=>backgroundTasks.map(task=>task.status())};

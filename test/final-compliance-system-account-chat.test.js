@@ -41,7 +41,8 @@ test("Klavierhaus System account chrome separates login, profile and settings",(
 
 test("desktop sidebar uses the approved larger SVG navigation scale",()=>{
   const html=read("public/index.html"),css=read("public/styles.css");
-  assert.equal((html.match(/class="nav-svg"/g)||[]).length,8);
+  assert.equal((html.match(/class="nav-svg"/g)||[]).length,9);
+  assert.match(html,/data-nav="seo" data-seo-admin-nav>[\s\S]*?class="nav-svg"/);
   assert.doesNotMatch(html,/<nav class="sidebar-nav">[\s\S]*?<span class="nav-icon">[▦✓✦◷◫$▤◎]/);
   assert.match(css,/\.app-shell\{grid-template-columns:320px minmax\(0,1fr\)\}/);
   assert.match(css,/\.app-shell\.sidebar-collapsed\{grid-template-columns:88px minmax\(0,1fr\)\}/);

@@ -14,15 +14,18 @@ const {
   getGlobal,
   getLanguageFromPath,
   getPage,
-  getRoute,
   normalizePathname,
   routeDefinitions,
   shared
 } = require("./site-content");
+const { createRouteRegistry, getRoute, routeContext } = require("./seo-route-registry");
 
 require("dotenv").config();
 
 const DEFAULT_BASE_URL = "https://klavierhaus-home.onrender.com";
+const PRODUCTION_BASE_URL = "https://klavierhaus.com";
+const NO_INDEX = "noindex, nofollow, noarchive";
+const PRODUCTION_ALIASES = new Set(["www.klavierhaus.com", "klavierhaus-home.onrender.com"]);
 
 function escapeHtml(value) {
   return String(value ?? "")
@@ -80,16 +83,25 @@ function derivedSeoKeywords(values, language) {
   return [...counts.entries()].sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0])).slice(0, 12).map(([word]) => word);
 }
 
-function seoKeywords({ seoConfig, key, language, page = null, title = "", description = "" }) {
+function seoKeywords({ seoConfig, key, parentKeys = [], language, page = null, title = "", description = "" }) {
   const config = normalizedSeoConfig(seoConfig);
   if (!config.enabled) return [];
-  const seoKey=key==="our"?"story":key;
-  const pageKeywords = language === "hu" ? (config.page_keywords_hu?.[key]||config.page_keywords_hu?.[seoKey]) : (config.page_keywords_en?.[key]||config.page_keywords_en?.[seoKey]);
-  const configured = [...(language === "hu" ? config.global_keywords_hu : config.global_keywords_en), ...(Array.isArray(pageKeywords) ? pageKeywords : [])];
+  const pageMap=language==="hu"?config.page_keywords_hu:config.page_keywords_en;
+  const pageKeywords=[key,...parentKeys].flatMap(k=>pageMap[k]||pageMap[k==="our"?"story":k]||[]);
+  const configured = [...(Array.isArray(pageKeywords) ? pageKeywords : []), ...(language === "hu" ? config.global_keywords_hu : config.global_keywords_en)];
   const sectionText = Array.isArray(page?.sections) ? page.sections.flatMap((section) => [section?.title, section?.intro, ...(Array.isArray(section?.body) ? section.body : [section?.body])]) : [];
   return normalizedSeoKeywords([...configured, ...derivedSeoKeywords([title, description, page?.hero?.title, page?.hero?.lead, ...sectionText], language)]).slice(0, 32);
 }
 
+function seoPageMeta(key,language){return routeContext.getStore()?.metadata(key,language)||{};}
+function seoCanonical(key){return routeContext.getStore()?.canonical(key)||null;}
+function seoIsCanonical(key){return !seoCanonical(key);}
+function seoHeadValues({key,language,baseUrl,title,description,imageUrl,imageAlt}){
+  const meta=seoPageMeta(key,language);
+  const str=(name,fallback)=>typeof meta[name]==="string"&&meta[name]?meta[name]:fallback;
+  const img=(name)=>{const src=str(name,imageUrl||shared.heroImage);return pageUrl(baseUrl,src);};
+  return {ogTitle:str("og_title",title),ogDescription:str("og_description",description),ogImage:img("og_image"),ogImageAlt:str("og_image_alt",imageAlt||title),twitterTitle:str("twitter_title",title),twitterDescription:str("twitter_description",description),twitterImage:img("twitter_image"),twitterImageAlt:str("twitter_image_alt",imageAlt||title)};
+}
 function webPageStructuredData({ title, description, canonicalUrl, keywords = [] }) {
   return { "@context": "https://schema.org", "@type": "WebPage", name: title, description, url: canonicalUrl, ...(keywords.length ? { keywords } : {}) };
 }
@@ -108,6 +120,7 @@ function normalizeBaseUrl(value) {
 }
 
 function pageUrl(baseUrl, route) {
+  if (/^https?:\/\//i.test(String(route))) return String(route);
   return `${baseUrl}${route === "/" ? "/" : route}`;
 }
 
@@ -128,6 +141,7 @@ function renderPublicArrow(direction = "external") {
 
 function renderTextLink(link, language, className = "text-link") {
   if (!link || !link.label || !link.key) return "";
+  if (/^(?:piano|service|artist|piano-brand)--/.test(link.key)&&!routeContext.getStore()?.dynamicRoute(link.key,language))return "";
   if (link.key === "consultation") return `<button class="${escapeHtml(className)}" type="button" data-private-viewing-open><span>${escapeHtml(link.label)}</span><span class="button-arrow" aria-hidden="true">${renderPublicArrow("external")}</span></button>`;
   return `<a class="${className}" href="${escapeHtml(getRoute(link.key, language))}">
     <span>${escapeHtml(link.label)}</span>
@@ -137,6 +151,7 @@ function renderTextLink(link, language, className = "text-link") {
 
 function renderButton(link, language, variant = "primary") {
   if (!link || !link.label || !link.key) return "";
+  if (/^(?:piano|service|artist|piano-brand)--/.test(link.key)&&!routeContext.getStore()?.dynamicRoute(link.key,language))return "";
   if (link.key === "consultation") return `<button class="button button--${escapeHtml(variant)}" type="button" data-private-viewing-open><span>${escapeHtml(link.label)}</span><span class="button-arrow" aria-hidden="true">${renderPublicArrow("external")}</span></button>`;
   return `<a class="button button--${escapeHtml(variant)}" href="${escapeHtml(getRoute(link.key, language))}">
     <span>${escapeHtml(link.label)}</span>
@@ -546,7 +561,7 @@ function organizationStructuredData(baseUrl, copy = {}) {
     telephone: brand.phoneDisplay,
     address: {
       "@type": "PostalAddress",
-      streetAddress: brand.schemaStreetAddress,
+      streetAddress: /^(?:coming soon|hamarosan|tbd|n\/a)$/i.test(String(brand.schemaStreetAddress||"").trim()) ? undefined : brand.schemaStreetAddress,
       addressLocality: brand.schemaLocality,
       addressRegion: brand.schemaRegion,
       postalCode: brand.schemaPostalCode,
@@ -582,6 +597,7 @@ function pianoBrandSlug(value) {
   return source.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/&/g," and ").replace(/[^a-z0-9]+/g,"-").replace(/^-+|-+$/g,"").slice(0,80);
 }
 function pianoBrandPath(brand, language) {
+  if (brand.slug === "steinway") return getRoute("steinway", language);
   return language === "hu" ? `/hu/zongorak/${brand.slug}` : `/pianos/${brand.slug}`;
 }
 function pianoBrandContentKey(brand){return brand.slug==="steinway"?"steinway":`piano-brand--${brand.slug}`;}
@@ -616,7 +632,9 @@ function uniquePianoBrands(items=[], configured=[]) {
 }
 
 function servicePath(item, language) {
-  return language === "hu" ? `/hu/szolgaltatasok/${item.slug}` : `/services/${item.slug}`;
+  const bundled = (language === "hu" ? "/hu/szolgaltatasok/" : "/services/") + item.slug;
+  const match = routeContext.getStore()?.previous(bundled);
+  return match ? getRoute(match.key, match.language) : bundled;
 }
 
 function artistPath(item, language) {
@@ -717,12 +735,14 @@ function renderDocument({ route, baseUrl, allowIndexing, nonce, reviews = [], sh
   const alternateLanguage = getAlternateLanguage(language);
   const canonicalRoute = getRoute(key, language);
   const alternateRoute = getRoute(key, alternateLanguage);
-  const englishUrl = pageUrl(baseUrl, getRoute(key, "en"));
-  const hungarianUrl = pageUrl(baseUrl, getRoute(key, "hu"));
-  const canonicalUrl = pageUrl(baseUrl, canonicalRoute);
+  const canonicalOverride=seoCanonical(key);
+  const englishUrl = pageUrl(baseUrl, canonicalOverride?.routes.en||getRoute(key, "en"));
+  const hungarianUrl = pageUrl(baseUrl, canonicalOverride?.routes.hu||getRoute(key, "hu"));
+  const canonicalUrl = pageUrl(baseUrl, canonicalOverride?.routes[language]||canonicalRoute);
   const robots = allowIndexing ? "index, follow" : "noindex, nofollow, noarchive";
   const pageTitle = page.seo?.title || `${page.hero?.title || key} | Klavierhaus`;
   const pageDescription = page.seo?.description || page.hero?.lead || "Klavierhaus";
+  const social=seoHeadValues({key,language,baseUrl,title:pageTitle,description:pageDescription,imageUrl:page.hero.image||shared.heroImage,imageAlt:page.hero.imageAlt||page.hero.title});
   const keywords = seoKeywords({ seoConfig, key, language, page, title: pageTitle, description: pageDescription });
   const testimonial = page.sections.find((section) => section.id === "testimonial") || null;
   const landing = Array.isArray(landingSections) && landingSections.length ? landingSections : [
@@ -761,20 +781,20 @@ function renderDocument({ route, baseUrl, allowIndexing, nonce, reviews = [], sh
   <meta name="description" content="${escapeHtml(pageDescription)}">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="${escapeHtml(resolveBrand(copy).name)}">
-  <meta property="og:title" content="${escapeHtml(pageTitle)}">
-  <meta property="og:description" content="${escapeHtml(pageDescription)}">
+  <meta property="og:title" content="${escapeHtml(social.ogTitle)}">
+  <meta property="og:description" content="${escapeHtml(social.ogDescription)}">
   <meta property="og:url" content="${escapeHtml(canonicalUrl)}">
-  <meta property="og:image" content="${escapeHtml(pageUrl(baseUrl, page.hero.image || shared.heroImage))}">
-  <meta property="og:image:alt" content="${escapeHtml(page.hero.imageAlt || page.hero.title || pageTitle)}">
+  <meta property="og:image" content="${escapeHtml(social.ogImage)}">
+  <meta property="og:image:alt" content="${escapeHtml(social.ogImageAlt)}">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="${escapeHtml(pageTitle)}">
-  <meta name="twitter:description" content="${escapeHtml(pageDescription)}">
-  <meta name="twitter:image" content="${escapeHtml(pageUrl(baseUrl, page.hero.image || shared.heroImage))}">
-  <meta name="twitter:image:alt" content="${escapeHtml(page.hero.imageAlt || page.hero.title || pageTitle)}">
+  <meta name="twitter:title" content="${escapeHtml(social.twitterTitle)}">
+  <meta name="twitter:description" content="${escapeHtml(social.twitterDescription)}">
+  <meta name="twitter:image" content="${escapeHtml(social.twitterImage)}">
+  <meta name="twitter:image:alt" content="${escapeHtml(social.twitterImageAlt)}">
   <link rel="canonical" href="${escapeHtml(canonicalUrl)}">
-  <link rel="alternate" hreflang="en-US" href="${escapeHtml(englishUrl)}">
+  ${canonicalOverride?"":`<link rel="alternate" hreflang="en-US" href="${escapeHtml(englishUrl)}">
   <link rel="alternate" hreflang="hu-HU" href="${escapeHtml(hungarianUrl)}">
-  <link rel="alternate" hreflang="x-default" href="${escapeHtml(englishUrl)}">
+  <link rel="alternate" hreflang="x-default" href="${escapeHtml(englishUrl)}">`}
   <link rel="icon" type="image/png" href="${escapeHtml(resolveBrand(copy).logoImage)}">
   <link rel="preload" as="image" href="${escapeHtml(page.hero.image || shared.heroImage)}" fetchpriority="high">
   <link rel="stylesheet" href="/assets/styles.css?v=${VERSION}-${PRIVATE_PICKER_ASSET_REV}">
@@ -816,9 +836,12 @@ function titleLengthClass(value) {
 
 
 
-function renderDynamicHead({ language, title, description, canonicalUrl, alternateUrl, imageUrl, imageAlt = "", robots, nonce, structuredData = [], globalCopyOverride = null, keywords = [] }) {
+function renderDynamicHead({ key, baseUrl, language, title, description, canonicalUrl, alternateUrl, imageUrl, imageAlt = "", robots, nonce, structuredData = [], globalCopyOverride = null, keywords = [] }) {
   const copy = globalCopyOverride || getGlobal(language);
   const brand = resolveBrand(copy);
+  const override=seoCanonical(key);
+  if(override){canonicalUrl=pageUrl(baseUrl,override.routes[language]);alternateUrl=pageUrl(baseUrl,override.routes[getAlternateLanguage(language)]);}
+  const social=seoHeadValues({key,language,baseUrl,title,description,imageUrl,imageAlt});
   const englishUrl = language === "en" ? canonicalUrl : alternateUrl;
   return `<meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -828,25 +851,25 @@ function renderDynamicHead({ language, title, description, canonicalUrl, alterna
   <meta name="description" content="${escapeHtml(description)}">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="${escapeHtml(brand.name)}">
-  <meta property="og:title" content="${escapeHtml(title)}">
-  <meta property="og:description" content="${escapeHtml(description)}">
+  <meta property="og:title" content="${escapeHtml(social.ogTitle)}">
+  <meta property="og:description" content="${escapeHtml(social.ogDescription)}">
   <meta property="og:url" content="${escapeHtml(canonicalUrl)}">
-  <meta property="og:image" content="${escapeHtml(imageUrl)}">
-  <meta property="og:image:alt" content="${escapeHtml(imageAlt || title)}">
+  <meta property="og:image" content="${escapeHtml(social.ogImage)}">
+  <meta property="og:image:alt" content="${escapeHtml(social.ogImageAlt)}">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="${escapeHtml(title)}">
-  <meta name="twitter:description" content="${escapeHtml(description)}">
-  <meta name="twitter:image" content="${escapeHtml(imageUrl)}">
-  <meta name="twitter:image:alt" content="${escapeHtml(imageAlt || title)}">
+  <meta name="twitter:title" content="${escapeHtml(social.twitterTitle)}">
+  <meta name="twitter:description" content="${escapeHtml(social.twitterDescription)}">
+  <meta name="twitter:image" content="${escapeHtml(social.twitterImage)}">
+  <meta name="twitter:image:alt" content="${escapeHtml(social.twitterImageAlt)}">
   <link rel="canonical" href="${escapeHtml(canonicalUrl)}">
-  <link rel="alternate" hreflang="${language === "hu" ? "hu-HU" : "en-US"}" href="${escapeHtml(canonicalUrl)}">
+  ${override?"":`<link rel="alternate" hreflang="${language === "hu" ? "hu-HU" : "en-US"}" href="${escapeHtml(canonicalUrl)}">
   <link rel="alternate" hreflang="${language === "hu" ? "en-US" : "hu-HU"}" href="${escapeHtml(alternateUrl)}">
-  <link rel="alternate" hreflang="x-default" href="${escapeHtml(englishUrl)}">
+  <link rel="alternate" hreflang="x-default" href="${escapeHtml(englishUrl)}">`}
   <link rel="icon" type="image/png" href="${escapeHtml(brand.logoImage)}">
   <link rel="stylesheet" href="/assets/styles.css?v=${VERSION}-${PRIVATE_PICKER_ASSET_REV}">
   <script src="/assets/app.js?v=${VERSION}-${PRIVATE_PICKER_ASSET_REV}" defer></script>
   <script src="/assets/gallery-zoom.js?v=${VERSION}-fitpan-v3" defer></script>
-  ${[...structuredData, ...(keywords.length ? [webPageStructuredData({ title, description, canonicalUrl, keywords })] : [])].map((item) => `<script type="application/ld+json" nonce="${escapeHtml(nonce)}">${escapeJson(item)}</script>`).join("\n  ")}
+  ${[...structuredData, webPageStructuredData({ title, description, canonicalUrl, keywords })].map((item) => `<script type="application/ld+json" nonce="${escapeHtml(nonce)}">${escapeJson(item)}</script>`).join("\n  ")}
   <title>${escapeHtml(title)}</title>
   <!-- ${escapeHtml(copy.languageName)} -->`;
 }
@@ -871,8 +894,9 @@ function renderCatalogDetail({ item, kind, language, baseUrl, allowIndexing, non
   const canonicalUrl = pageUrl(baseUrl, currentPath);
   const ctaLabel = language === "hu" ? (isPiano ? "Privát megtekintés egyeztetése" : "Személyes felmérés egyeztetése") : (isPiano ? "Arrange a private viewing" : "Arrange a private assessment");
   const galleryLabel = language === "hu" ? `${item.title} galériája` : `${item.title} gallery`;
-  const title = `${item.title} | Klavierhaus`;
-  const description = item.summary || item.description || item.title;
+  const key=kind+"--"+item.id,meta=seoPageMeta(key,language);
+  const title = meta.title||`${item.title} | Klavierhaus`;
+  const description = meta.description||item.summary||item.description||item.title;
   const serviceIdentity = `${item.slug || ""} ${item.title || ""}`.toLocaleLowerCase();
   const seoKey = isPiano
     ? "pianos"
@@ -883,8 +907,8 @@ function renderCatalogDetail({ item, kind, language, baseUrl, allowIndexing, non
         : /concert|koncert/.test(serviceIdentity)
           ? "concert"
           : "services";
-  const keywords = seoKeywords({ seoConfig, key: seoKey, language, title, description });
-  return `<!doctype html><html lang="${escapeHtml(copy.locale)}" class="no-js" data-theme="dark"><head>${renderDynamicHead({ language, title, description, canonicalUrl, alternateUrl: pageUrl(baseUrl, alternatePath), imageUrl: item.image_url, robots: allowIndexing ? "index, follow" : "noindex, nofollow, noarchive", nonce, structuredData: [organizationStructuredData(baseUrl, copy), catalogStructuredData(item, kind, canonicalUrl)], globalCopyOverride: copy, keywords })}</head><body class="template-catalog-detail" data-language="${escapeHtml(language)}" data-page="${isPiano ? "pianos" : "services"}">${renderHeader({ copy, language, currentKey: isPiano ? "pianos" : "services", alternateRouteOverride: alternatePath })}<main id="main-content"><article id="instrument-details" class="catalog-detail">${isPiano?`<button class="gallery-main-trigger" type="button" data-gallery-open data-gallery-full="${escapeHtml(item.image_url)}" aria-label="${escapeHtml(language==="hu"?"Zongorakép megnyitása és nagyítása":"Open and zoom piano photo")}"><img src="${escapeHtml(item.image_url)}" alt="${escapeHtml(item.image_alt || item.title)}" fetchpriority="high" decoding="async"><span class="gallery-open-hint" aria-hidden="true">⊕ ${escapeHtml(language==="hu"?"Nagyítás":"Zoom")}</span></button>`:`<img src="${escapeHtml(item.image_url)}" alt="${escapeHtml(item.image_alt || item.title)}" fetchpriority="high" decoding="async">`}<div class="catalog-detail__copy" data-reveal><p class="eyebrow">${escapeHtml(isPiano ? [item.brand, item.model].filter(Boolean).join(" · ") : "Klavierhaus atelier")}</p><h1 class="word-safe-title${titleLengthClass(item.title)}">${escapeHtml(item.title)}</h1>${isPiano && publicPianoReferenceText(item,language,{includeSerial:true}) ? `<p class="piano-age">${escapeHtml(publicPianoReferenceText(item,language,{includeSerial:true}))}</p>` : ""}${isPiano?renderPianoPrice(item,language):""}${item.summary ? `<p class="catalog-detail__lead">${escapeHtml(item.summary)}</p>` : ""}${item.description ? renderParagraphs(String(item.description).split(/\n+/).filter(Boolean)) : ""}<div class="catalog-detail__actions">${isPiano ? `<a class="button button--ghost" href="#instrument-details"><span>${escapeHtml(language === "hu" ? "A hangszer részletei" : "Explore the instrument")}</span><span class="button-arrow" aria-hidden="true">${renderPublicArrow("external")}</span></a>` : ""}<button class="button button--primary" type="button" data-private-viewing-open data-piano-id="${escapeHtml(isPiano ? item.id : "")}" data-service-id="${escapeHtml(!isPiano ? item.id : "")}" data-context-title="${escapeHtml(item.title || "")}" data-piano-brand="${escapeHtml(item.brand || "")}" data-piano-model="${escapeHtml(item.model || item.title || "")}">${escapeHtml(ctaLabel)} <span class="button-arrow" aria-hidden="true">${renderPublicArrow("external")}</span></button></div></div></article>${renderGallery(item.gallery, galleryLabel)}</main>${renderFooter(copy, language)}${renderPrivateViewingDialog(language)}</body></html>`;
+  const keywords = seoKeywords({ seoConfig, key, parentKeys:[seoKey], language, title, description });
+  return `<!doctype html><html lang="${escapeHtml(copy.locale)}" class="no-js" data-theme="dark"><head>${renderDynamicHead({ key, baseUrl, language, title, description, canonicalUrl, alternateUrl: pageUrl(baseUrl, alternatePath), imageUrl: item.image_url, imageAlt:item.image_alt, robots: allowIndexing ? "index, follow" : "noindex, nofollow, noarchive", nonce, structuredData: [organizationStructuredData(baseUrl, copy), catalogStructuredData(item, kind, canonicalUrl)], globalCopyOverride: copy, keywords })}</head><body class="template-catalog-detail" data-language="${escapeHtml(language)}" data-page="${isPiano ? "pianos" : "services"}">${renderHeader({ copy, language, currentKey: isPiano ? "pianos" : "services", alternateRouteOverride: alternatePath })}<main id="main-content"><article id="instrument-details" class="catalog-detail">${isPiano?`<button class="gallery-main-trigger" type="button" data-gallery-open data-gallery-full="${escapeHtml(item.image_url)}" aria-label="${escapeHtml(language==="hu"?"Zongorakép megnyitása és nagyítása":"Open and zoom piano photo")}"><img src="${escapeHtml(item.image_url)}" alt="${escapeHtml(item.image_alt || item.title)}" fetchpriority="high" decoding="async"><span class="gallery-open-hint" aria-hidden="true">⊕ ${escapeHtml(language==="hu"?"Nagyítás":"Zoom")}</span></button>`:`<img src="${escapeHtml(item.image_url)}" alt="${escapeHtml(item.image_alt || item.title)}" fetchpriority="high" decoding="async">`}<div class="catalog-detail__copy" data-reveal><p class="eyebrow">${escapeHtml(isPiano ? [item.brand, item.model].filter(Boolean).join(" · ") : "Klavierhaus atelier")}</p><h1 class="word-safe-title${titleLengthClass(item.title)}">${escapeHtml(item.title)}</h1>${isPiano && publicPianoReferenceText(item,language,{includeSerial:true}) ? `<p class="piano-age">${escapeHtml(publicPianoReferenceText(item,language,{includeSerial:true}))}</p>` : ""}${isPiano?renderPianoPrice(item,language):""}${item.summary ? `<p class="catalog-detail__lead">${escapeHtml(item.summary)}</p>` : ""}${item.description ? renderParagraphs(String(item.description).split(/\n+/).filter(Boolean)) : ""}<div class="catalog-detail__actions">${isPiano ? `<a class="button button--ghost" href="#instrument-details"><span>${escapeHtml(language === "hu" ? "A hangszer részletei" : "Explore the instrument")}</span><span class="button-arrow" aria-hidden="true">${renderPublicArrow("external")}</span></a>` : ""}<button class="button button--primary" type="button" data-private-viewing-open data-piano-id="${escapeHtml(isPiano ? item.id : "")}" data-service-id="${escapeHtml(!isPiano ? item.id : "")}" data-context-title="${escapeHtml(item.title || "")}" data-piano-brand="${escapeHtml(item.brand || "")}" data-piano-model="${escapeHtml(item.model || item.title || "")}">${escapeHtml(ctaLabel)} <span class="button-arrow" aria-hidden="true">${renderPublicArrow("external")}</span></button></div></div></article>${renderGallery(item.gallery, galleryLabel)}</main>${renderFooter(copy, language)}${renderPrivateViewingDialog(language)}</body></html>`;
 }
 
 function renderPianoBrandPage({ brand, items, language, baseUrl, allowIndexing, nonce, pageOverride = null, globalOverride = null, seoConfig = null }) {
@@ -902,10 +926,8 @@ function renderPianoBrandPage({ brand, items, language, baseUrl, allowIndexing, 
   const title=pageOverride?.seo?.title||`${brand.label} Pianos | Klavierhaus`;
   const hero=pageOverride?.hero||{};
   const cta=pageOverride?.cta||(Array.isArray(pageOverride?.sections)?pageOverride.sections.find(section=>section?.type==="cta"):null)||{};
-  const keywords = normalizedSeoKeywords([
-    ...seoKeywords({ seoConfig, key: "pianos", language, title, description }),
-    ...seoKeywords({ seoConfig, key: brand.slug, language, title, description })
-  ]).slice(0, 32);
+  const key=pianoBrandContentKey(brand);
+  const keywords=seoKeywords({seoConfig,key,parentKeys:["pianos"],language,title,description});
   const itemList = {
     "@context": "https://schema.org",
     "@type": "ItemList",
@@ -916,7 +938,7 @@ function renderPianoBrandPage({ brand, items, language, baseUrl, allowIndexing, 
     <a class="piano-brand-instrument__media" href="${escapeHtml(showroomPath(item, language))}"><img src="${escapeHtml(item.image_url)}" alt="${escapeHtml(item.image_alt || item.title)}" loading="lazy" decoding="async"></a>
     <div class="piano-brand-instrument__copy"><p class="eyebrow">${escapeHtml([item.brand, item.model].filter(Boolean).join(" · "))}</p><h2 class="word-safe-title">${escapeHtml(item.title)}</h2>${publicPianoReferenceText(item,language,{includeSerial:true}) ? `<p class="piano-age">${escapeHtml(publicPianoReferenceText(item,language,{includeSerial:true}))}</p>` : ""}${item.summary ? `<p>${escapeHtml(item.summary)}</p>` : ""}${renderPianoPrice(item,language)}<span class="catalog-status">${escapeHtml(hu ? ({ AVAILABLE: "Megtekinthető", RESERVED: "Foglalt", SOLD: "Elkelt" }[item.availability_status] || item.availability_status) : ({ AVAILABLE: "Available for private viewing", RESERVED: "Reserved", SOLD: "Sold" }[item.availability_status] || item.availability_status))}</span><div class="piano-brand-instrument__actions"><a class="text-link" href="${escapeHtml(showroomPath(item, language))}"><span>${escapeHtml(labels.brandInstrumentDetails || (hu ? "A hangszer részletei" : "Explore the instrument"))}</span><span class="button-arrow" aria-hidden="true">${renderPublicArrow("external")}</span></a><button class="button button--ghost" type="button" data-private-viewing-open data-piano-id="${escapeHtml(item.id)}" data-context-title="${escapeHtml(item.title || "")}" data-piano-brand="${escapeHtml(item.brand || brand.label)}" data-piano-model="${escapeHtml(item.model || item.title || "")}"><span>${escapeHtml(labels.brandInstrumentViewing || (hu ? "Privát megtekintés egyeztetése" : "Arrange a private viewing"))}</span><span class="button-arrow" aria-hidden="true">${renderPublicArrow("external")}</span></button></div></div>
   </article>`).join("");
-  return `<!doctype html><html lang="${escapeHtml(copy.locale)}" class="no-js" data-theme="dark"><head>${renderDynamicHead({ language, title, description, canonicalUrl, alternateUrl: pageUrl(baseUrl, alternatePath), imageUrl: hero.image||items[0]?.image_url||shared.heroImage, robots: allowIndexing ? "index, follow" : "noindex, nofollow, noarchive", nonce, structuredData: [organizationStructuredData(baseUrl, copy), itemList], globalCopyOverride: copy, keywords })}</head><body class="template-piano-brand" data-language="${escapeHtml(language)}" data-page="pianos">${renderHeader({ copy, language, currentKey: "pianos", alternateRouteOverride: alternatePath })}<main id="main-content"><section class="hero hero--inner hero--with-image" aria-labelledby="page-title">${renderPicture(hero.image||items[0]?.image_url||shared.heroImage,hero.imageAlt||items[0]?.image_alt||brand.label,"hero-media",{eager:true})}<div class="hero-shade" aria-hidden="true"></div><div class="hero-content" data-reveal><p class="eyebrow">${escapeHtml(hero.eyebrow||labels.showroomCardEyebrow||"Klavierhaus showroom")}</p><h1 id="page-title" class="word-safe-title">${escapeHtml(hero.title||brand.label)}</h1><p class="hero-lead">${escapeHtml(hero.lead||labels.brandLead||(hu?"A kiválasztás hallgatással kezdődik. Minden hangszer külön karakter, külön érintés és külön zenei találkozás.":"Selection begins with listening. Every instrument offers an individual character, touch, and musical encounter."))}</p></div></section><section class="piano-brand-list">${instruments}</section><section class="section section--cta"><div class="cta-inner"><p class="eyebrow">${escapeHtml(cta.eyebrow||labels.brandPrivateSelection||(hu?"Személyes kiválasztás":"Private selection"))}</p><h2>${escapeHtml(cta.title||labels.brandCtaTitle||(hu?"Találkozzon a hangszerrel, mielőtt döntést hoz.":"Meet the instrument before making a decision."))}</h2><button class="button button--primary" type="button" data-private-viewing-open data-piano-brand="${escapeHtml(brand.label)}">${escapeHtml(cta.buttonLabel||cta.link?.label||labels.brandCta||(hu?"Privát időpont egyeztetése":"Arrange a private appointment"))} <span class="button-arrow" aria-hidden="true">${renderPublicArrow("external")}</span></button></div></section></main>${renderFooter(copy, language)}${renderPrivateViewingDialog(language)}</body></html>`;
+  return `<!doctype html><html lang="${escapeHtml(copy.locale)}" class="no-js" data-theme="dark"><head>${renderDynamicHead({ key, baseUrl, language, title, description, canonicalUrl, alternateUrl: pageUrl(baseUrl, alternatePath), imageUrl: hero.image||items[0]?.image_url||shared.heroImage, imageAlt:hero.imageAlt||items[0]?.image_alt||brand.label, robots: allowIndexing ? "index, follow" : "noindex, nofollow, noarchive", nonce, structuredData: [organizationStructuredData(baseUrl, copy), itemList], globalCopyOverride: copy, keywords })}</head><body class="template-piano-brand" data-language="${escapeHtml(language)}" data-page="pianos">${renderHeader({ copy, language, currentKey: "pianos", alternateRouteOverride: alternatePath })}<main id="main-content"><section class="hero hero--inner hero--with-image" aria-labelledby="page-title">${renderPicture(hero.image||items[0]?.image_url||shared.heroImage,hero.imageAlt||items[0]?.image_alt||brand.label,"hero-media",{eager:true})}<div class="hero-shade" aria-hidden="true"></div><div class="hero-content" data-reveal><p class="eyebrow">${escapeHtml(hero.eyebrow||labels.showroomCardEyebrow||"Klavierhaus showroom")}</p><h1 id="page-title" class="word-safe-title">${escapeHtml(hero.title||brand.label)}</h1><p class="hero-lead">${escapeHtml(hero.lead||labels.brandLead||(hu?"A kiválasztás hallgatással kezdődik. Minden hangszer külön karakter, külön érintés és külön zenei találkozás.":"Selection begins with listening. Every instrument offers an individual character, touch, and musical encounter."))}</p></div></section><section class="piano-brand-list">${instruments}</section><section class="section section--cta"><div class="cta-inner"><p class="eyebrow">${escapeHtml(cta.eyebrow||labels.brandPrivateSelection||(hu?"Személyes kiválasztás":"Private selection"))}</p><h2>${escapeHtml(cta.title||labels.brandCtaTitle||(hu?"Találkozzon a hangszerrel, mielőtt döntést hoz.":"Meet the instrument before making a decision."))}</h2><button class="button button--primary" type="button" data-private-viewing-open data-piano-brand="${escapeHtml(brand.label)}">${escapeHtml(cta.buttonLabel||cta.link?.label||labels.brandCta||(hu?"Privát időpont egyeztetése":"Arrange a private appointment"))} <span class="button-arrow" aria-hidden="true">${renderPublicArrow("external")}</span></button></div></section></main>${renderFooter(copy, language)}${renderPrivateViewingDialog(language)}</body></html>`;
 }
 
 function renderArtistDetail({ artist, language, baseUrl, allowIndexing, nonce, globalOverride = null, seoConfig = null }) {
@@ -924,12 +946,13 @@ function renderArtistDetail({ artist, language, baseUrl, allowIndexing, nonce, g
   const currentPath = artistPath(artist, language);
   const alternatePath = artistPath({ ...artist, slug: artist.alternate_slug }, getAlternateLanguage(language));
   const canonicalUrl = pageUrl(baseUrl, currentPath);
-  const title = `${artist.name} | Klavierhaus`;
-  const description = artist.biography || artist.role || artist.name;
-  const keywords = seoKeywords({ seoConfig, key: "artists", language, title, description });
+  const key="artist--"+artist.id,meta=seoPageMeta(key,language);
+  const title = meta.title||`${artist.name} | Klavierhaus`;
+  const description = meta.description||artist.biography||artist.role||artist.name;
+  const keywords = seoKeywords({ seoConfig, key, parentKeys:["artists"], language, title, description });
   const personSchema = { "@context": "https://schema.org", "@type": "Person", name: artist.name, description, image: artist.portrait_url, url: canonicalUrl };
   const galleryLabel = language === "hu" ? `${artist.name} galériája` : `${artist.name} gallery`;
-  return `<!doctype html><html lang="${escapeHtml(copy.locale)}" class="no-js" data-theme="dark"><head>${renderDynamicHead({ language, title, description, canonicalUrl, alternateUrl: pageUrl(baseUrl, alternatePath), imageUrl: artist.portrait_url, robots: allowIndexing ? "index, follow" : "noindex, nofollow, noarchive", nonce, structuredData: [organizationStructuredData(baseUrl, copy), personSchema], globalCopyOverride: copy, keywords })}</head><body class="template-artist-detail" data-language="${escapeHtml(language)}" data-page="artists">${renderHeader({ copy, language, currentKey: "artists", alternateRouteOverride: alternatePath })}<main id="main-content"><section class="hero hero--inner hero--with-image" aria-labelledby="page-title">${renderPicture(artist.portrait_url, artist.portrait_alt || artist.name, "hero-media", { eager: true })}<div class="hero-shade" aria-hidden="true"></div><div class="hero-content" data-reveal><p class="eyebrow">${escapeHtml(artist.role || (language === "hu" ? "Művész" : "Artist"))}</p><h1 id="page-title">${escapeHtml(artist.name)}</h1><p class="hero-lead">${escapeHtml(String(description).replace(/\s+/g, " ").slice(0, 320))}</p></div></section><article class="artist-detail"><div class="artist-detail__copy" data-reveal>${artist.biography ? renderParagraphs(String(artist.biography).split(/\n+/).filter(Boolean)) : ""}</div></article>${renderGallery(artist.gallery, galleryLabel)}</main>${renderFooter(copy, language)}</body></html>`;
+  return `<!doctype html><html lang="${escapeHtml(copy.locale)}" class="no-js" data-theme="dark"><head>${renderDynamicHead({ key, baseUrl, language, title, description, canonicalUrl, alternateUrl: pageUrl(baseUrl, alternatePath), imageUrl: artist.portrait_url, imageAlt:artist.portrait_alt, robots: allowIndexing ? "index, follow" : "noindex, nofollow, noarchive", nonce, structuredData: [organizationStructuredData(baseUrl, copy), personSchema], globalCopyOverride: copy, keywords })}</head><body class="template-artist-detail" data-language="${escapeHtml(language)}" data-page="artists">${renderHeader({ copy, language, currentKey: "artists", alternateRouteOverride: alternatePath })}<main id="main-content"><section class="hero hero--inner hero--with-image" aria-labelledby="page-title">${renderPicture(artist.portrait_url, artist.portrait_alt || artist.name, "hero-media", { eager: true })}<div class="hero-shade" aria-hidden="true"></div><div class="hero-content" data-reveal><p class="eyebrow">${escapeHtml(artist.role || (language === "hu" ? "Művész" : "Artist"))}</p><h1 id="page-title">${escapeHtml(artist.name)}</h1><p class="hero-lead">${escapeHtml(String(artist.biography||artist.role||artist.name).replace(/\s+/g, " ").slice(0, 320))}</p></div></section><article class="artist-detail"><div class="artist-detail__copy" data-reveal>${artist.biography ? renderParagraphs(String(artist.biography).split(/\n+/).filter(Boolean)) : ""}</div></article>${renderGallery(artist.gallery, galleryLabel)}</main>${renderFooter(copy, language)}</body></html>`;
 }
 
 
@@ -981,7 +1004,10 @@ function renderNotFound({ language, baseUrl, allowIndexing, nonce }) {
 function createApp(options = {}) {
   const app = express();
   const baseUrl = normalizeBaseUrl(options.baseUrl ?? process.env.WEBSITE_BASE_URL);
-  const allowIndexing = options.allowIndexing ?? String(process.env.WEBSITE_ALLOW_INDEXING || "false").toLowerCase() === "true";
+  const indexingRequested = options.allowIndexing ?? String(process.env.WEBSITE_ALLOW_INDEXING || "false").toLowerCase() === "true";
+  const allowIndexing = indexingRequested && baseUrl === PRODUCTION_BASE_URL;
+  if (indexingRequested && !allowIndexing) console.error("[website] Indexing blocked: WEBSITE_BASE_URL must be https://klavierhaus.com");
+  const enforceCanonicalHost = options.enforceCanonicalHost ?? Boolean(process.env.RENDER);
   const erpClient = createErpClient({
     baseUrl: options.eventApiBaseUrl ?? process.env.ERP_PUBLIC_API_URL,
     timeoutMs: options.eventApiTimeoutMs ?? process.env.EVENT_API_TIMEOUT_MS,
@@ -1022,6 +1048,20 @@ function createApp(options = {}) {
   app.disable("x-powered-by");
   app.enable("strict routing");
   app.use(compression());
+  // Never redirect API requests, private preview tokens or platform health checks.
+  app.use((req, res, next) => {
+    const host = String(req.get("host") || "").toLowerCase().replace(/:\d+$/, "");
+    const excluded = /^\/(?:api|preview)(?:\/|$)/i.test(req.path) || req.path.toLowerCase() === "/health";
+    if (allowIndexing && PRODUCTION_ALIASES.has(host) && !excluded && ["GET", "HEAD"].includes(req.method)) {
+      const target = req.originalUrl;
+      if (!target.startsWith("/") || target.startsWith("//")) return res.status(400).type("text").send("Invalid request target");
+      return res.redirect(308, PRODUCTION_BASE_URL + target);
+    }
+    if (allowIndexing && enforceCanonicalHost && host !== "klavierhaus.com" && !PRODUCTION_ALIASES.has(host) && req.path.toLowerCase() !== "/health") {
+      return res.set("X-Robots-Tag", NO_INDEX).status(421).type("text").send("Misdirected Request");
+    }
+    next();
+  });
   app.use(express.urlencoded({ extended: false, limit: "16kb" }));
   app.use(express.json({ limit: "32kb" }));
   app.use((req, res, next) => {
@@ -1034,7 +1074,8 @@ function createApp(options = {}) {
     res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
     res.setHeader("Permissions-Policy", "camera=(self), microphone=(self), geolocation=(), payment=()");
     res.setHeader("Content-Security-Policy", `default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; img-src 'self' data: https:; style-src 'self' 'nonce-${nonce}'; script-src 'self' 'nonce-${nonce}' https://www.googletagmanager.com https://www.clarity.ms; connect-src 'self' https://www.google-analytics.com https://region1.google-analytics.com https://www.clarity.ms; frame-src https://www.google.com https://maps.google.com; font-src 'self'; form-action 'self' https://checkout.stripe.com mailto:`);
-    if (!allowIndexing) res.setHeader("X-Robots-Tag", "noindex, nofollow, noarchive");
+    if (!allowIndexing || /^\/(?:api|preview)(?:\/|$)/i.test(req.path) || req.path.toLowerCase() === "/health") res.setHeader("X-Robots-Tag", NO_INDEX);
+    if (/^\/preview(?:\/|$)/i.test(req.path)) res.setHeader("Cache-Control", "no-store");
     next();
   });
 
@@ -1052,6 +1093,7 @@ function createApp(options = {}) {
       version: VERSION,
       commit: String(process.env.RENDER_GIT_COMMIT || process.env.GIT_COMMIT_SHA || process.env.COMMIT_SHA || "unknown").trim() || "unknown",
       indexing: allowIndexing ? "enabled" : "disabled",
+      ...(indexingRequested && !allowIndexing ? { indexing_error: "INVALID_CANONICAL_DOMAIN" } : {}),
       erp_api: erpClient.configured ? "configured" : "not-configured"
     });
   });
@@ -1072,31 +1114,71 @@ function createApp(options = {}) {
       : "User-agent: *\nDisallow: /\n");
   });
 
+  let lastRouteRegistry = createRouteRegistry();
+  let verifiedRouteRegistry = !erpClient.configured;
+  // One request-scoped registry drives navigation, canonical, hreflang and sitemap.
+  app.use(async (req, res, next) => {
+    if (!["GET", "HEAD"].includes(req.method) || /^\/(?:api|preview)(?:\/|$)/i.test(req.path) || (!allowIndexing && req.path === "/sitemap.xml")) return next();
+    if (erpClient.configured) {
+      try {
+        const settings = await erpClient.pageSettings();
+        if (!settings?.routes) throw new Error("Missing route settings");
+        const candidate = createRouteRegistry(settings.routes,settings);
+        if (candidate.errors.length) console.warn("[website] Ignored invalid CMS routes: " + candidate.errors.map(item => item.key + ":" + item.language).join(","));
+        if (candidate.errors.length) throw new Error("Invalid CMS route configuration");
+        lastRouteRegistry = candidate;
+        verifiedRouteRegistry = true;
+      } catch (error) {
+        console.warn("[website] CMS routes unavailable; using last known route registry");
+        if (!verifiedRouteRegistry) res.setHeader("X-Robots-Tag", NO_INDEX);
+        if (req.path === "/sitemap.xml") return res.set("Retry-After", "300").set("X-Robots-Tag", NO_INDEX).status(503).type("text").send("Route registry temporarily unavailable.");
+      }
+    }
+    const registry = lastRouteRegistry;
+    const requested = req.path;
+    const query = req.url.slice(requested.length);
+    const historical=registry.historical(requested);
+    if(historical)return res.redirect(308,historical+query);
+    const previous = registry.previous(requested);
+    if (previous && registry.get(previous.key, previous.language) !== requested) {
+      return res.redirect(308, registry.get(previous.key, previous.language) + query);
+    }
+    const resolved = registry.resolve(requested);
+    if (resolved) {
+      const bundled = routeDefinitions[resolved.key][resolved.language];
+      if (bundled !== requested) req.url = bundled + query;
+    }
+    return routeContext.run(registry, next);
+  });
+
   app.get("/sitemap.xml", async (_req, res) => {
     if (!allowIndexing) {
       res.status(404).type("text/plain").send("Not available while indexing is disabled.");
       return;
     }
     const staticRoutes = Object.keys(routeDefinitions)
-      .filter((key) => key !== "salon")
+      .filter((key) => key !== "salon" && seoIsCanonical(key))
       .flatMap((key) => [getRoute(key, "en"), getRoute(key, "hu")]);
-    staticRoutes.push(...pianoBrands.flatMap((brand) => [pianoBrandPath(brand, "en"), pianoBrandPath(brand, "hu")]));
     const dynamicRoutes = [];
     if (erpClient.configured) {
       const feeds = await Promise.allSettled([
-        erpClient.showroomPianos("en"), erpClient.showroomPianos("hu"), erpClient.services("en"), erpClient.services("hu"), erpClient.artists("en"), erpClient.artists("hu")
+        erpClient.showroomPianos("en"), erpClient.showroomPianos("hu"), erpClient.services("en"), erpClient.services("hu"), erpClient.artists("en"), erpClient.artists("hu"), erpClient.pianoBrands()
       ]);
-      const values = feeds.map((result) => result.status === "fulfilled" && Array.isArray(result.value) ? result.value : []);
-      dynamicRoutes.push(...values[0].map((item) => showroomPath(item, "en")));
-      dynamicRoutes.push(...values[1].map((item) => showroomPath(item, "hu")));
-      dynamicRoutes.push(...uniquePianoBrands(values[0]).flatMap((brand)=>[pianoBrandPath(brand,"en"),pianoBrandPath(brand,"hu")]));
-      dynamicRoutes.push(...values[2].map((item) => servicePath(item, "en")));
-      dynamicRoutes.push(...values[3].map((item) => servicePath(item, "hu")));
-      dynamicRoutes.push(...values[4].map((item) => artistPath(item, "en")));
-      dynamicRoutes.push(...values[5].map((item) => artistPath(item, "hu")));
+      if (feeds.some(result => result.status !== "fulfilled" || !Array.isArray(result.value))) {
+        return res.set("Retry-After", "300").set("X-Robots-Tag", NO_INDEX).status(503).type("text").send("Catalogue feeds temporarily unavailable.");
+      }
+      const values = feeds.map(result => result.value);
+      dynamicRoutes.push(...values[0].filter(item=>seoIsCanonical("piano--"+item.id)).map((item) => showroomPath(item, "en")));
+      dynamicRoutes.push(...values[1].filter(item=>seoIsCanonical("piano--"+item.id)).map((item) => showroomPath(item, "hu")));
+      dynamicRoutes.push(...uniquePianoBrands([...values[0], ...values[1]], values[6]).flatMap((brand)=>seoIsCanonical(pianoBrandContentKey(brand))?[pianoBrandPath(brand,"en"),pianoBrandPath(brand,"hu")]:[]));
+      dynamicRoutes.push(...values[2].filter(item=>seoIsCanonical("service--"+item.id)).map((item) => servicePath(item, "en")));
+      dynamicRoutes.push(...values[3].filter(item=>seoIsCanonical("service--"+item.id)).map((item) => servicePath(item, "hu")));
+      dynamicRoutes.push(...values[4].filter(item=>seoIsCanonical("artist--"+item.id)).map((item) => artistPath(item, "en")));
+      dynamicRoutes.push(...values[5].filter(item=>seoIsCanonical("artist--"+item.id)).map((item) => artistPath(item, "hu")));
     }
     const urls = [...new Set([...staticRoutes, ...dynamicRoutes])]
       .map((route) => `<url><loc>${escapeHtml(pageUrl(baseUrl, route))}</loc></url>`).join("");
+    res.setHeader("Cache-Control", "public, max-age=0, must-revalidate");
     res.type("application/xml").send(`<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls}</urlset>`);
   });
 
@@ -1184,30 +1266,12 @@ function createApp(options = {}) {
   });
 
 
-  // Resolve editable public page slugs before the canonical route handlers.
-  app.use(async (req, _res, next) => {
-    if (!erpClient.configured || req.path.startsWith("/api/") || req.path.startsWith("/assets/") || req.path === "/health") return next();
-    try {
-      const configured = await erpClient.pageSettings();
-      const routes = configured?.routes || {};
-      for (const [key, route] of Object.entries(routes)) {
-        const definition = routeDefinitions[key]; if (!definition) continue;
-        const language = req.path.startsWith("/hu/") ? "hu" : "en";
-        if (route[language] && route[language] === req.path && route[language] !== definition[language]) {
-          req.url = `${definition[language]}${req.url.slice(req.path.length)}`;
-          break;
-        }
-      }
-    } catch (_error) { /* bundled routes remain available when ERP is unreachable */ }
-    next();
-  });
-
-  app.get("/story",(_req,res)=>res.redirect(308,"/our"));
-  app.get("/hu/tortenetunk",(_req,res)=>res.redirect(308,"/hu/rolunk"));
+  app.get("/story",(req,res)=>res.redirect(308,getRoute("our","en")+req.url.slice(req.path.length)));
+  app.get("/hu/tortenetunk",(req,res)=>res.redirect(308,getRoute("our","hu")+req.url.slice(req.path.length)));
 
   // The former standalone consultation page is intentionally gone. Consultation is modal-only.
   app.all(["/private-consultation", "/hu/privat-konzultacio"], (_req, res) => {
-    res.status(410).type("text").send("This page has been permanently removed.");
+    res.set("X-Robots-Tag", NO_INDEX).status(410).type("text").send("This page has been permanently removed.");
   });
 
   app.get(["/pianos/:slug", "/hu/zongorak/:slug"], async (req, res, next) => {
@@ -1270,7 +1334,7 @@ function createApp(options = {}) {
     const route = findRoute(normalizedPath);
     if (!route) {
       const language = getLanguageFromPath(normalizedPath);
-      res.status(404).type("html").send(renderNotFound({
+      res.set("X-Robots-Tag", NO_INDEX).status(404).type("html").send(renderNotFound({
         language,
         baseUrl,
         allowIndexing,
